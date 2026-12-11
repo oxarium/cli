@@ -9,7 +9,7 @@ pub struct ApiUrl(String);
 
 impl ApiUrl {
     /// Accepts `https://host[:port][/prefix]`. Plain `http://` is accepted only
-    /// for loopback hosts (local development), unless `PAAS_ALLOW_INSECURE_HTTP=1`,
+    /// for loopback hosts (local development), unless `OXA_ALLOW_INSECURE_HTTP=1`,
     /// so a bearer token is never sent in clear text by accident.
     pub fn parse(input: &str) -> Result<Self> {
         let allow_insecure = brand::env_value("ALLOW_INSECURE_HTTP").is_some_and(|v| v == "1");

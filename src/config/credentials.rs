@@ -1,4 +1,4 @@
-//! `~/.config/paas/credentials.toml`: API URL and token stored by `login`.
+//! `~/.config/oxa/credentials.toml`: API URL and token stored by `login`.
 //!
 //! Written atomically with mode 0600 inside a 0700 directory. Reading refuses
 //! a file that group or others can access, as SSH does for private keys.
@@ -27,7 +27,7 @@ impl std::fmt::Debug for Credentials {
     }
 }
 
-/// `$XDG_CONFIG_HOME/paas/credentials.toml`, or `~/.config/paas/credentials.toml`.
+/// `$XDG_CONFIG_HOME/oxa/credentials.toml`, or `~/.config/oxa/credentials.toml`.
 pub fn default_path() -> Result<PathBuf> {
     let config_home = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
@@ -143,13 +143,13 @@ mod tests {
     use super::*;
 
     fn sample() -> Credentials {
-        Credentials { api_url: "https://api.example.com".into(), token: "plt_secret_value".into() }
+        Credentials { api_url: "https://api.example.com".into(), token: "oxt_secret_value".into() }
     }
 
     #[test]
     fn round_trip_with_private_mode() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("paas").join(FILE_NAME);
+        let path = dir.path().join("oxa").join(FILE_NAME);
         assert_eq!(load(&path).unwrap(), None);
         save(&path, &sample()).unwrap();
         assert_eq!(load(&path).unwrap(), Some(sample()));
@@ -161,8 +161,8 @@ mod tests {
             assert_eq!(mode(path.parent().unwrap()), 0o700);
         }
         // Overwrite keeps the mode and leaves no temporary file behind.
-        save(&path, &Credentials { token: "plt_other".into(), ..sample() }).unwrap();
-        assert_eq!(load(&path).unwrap().map(|c| c.token).as_deref(), Some("plt_other"));
+        save(&path, &Credentials { token: "oxt_other".into(), ..sample() }).unwrap();
+        assert_eq!(load(&path).unwrap().map(|c| c.token).as_deref(), Some("oxt_other"));
         assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
         assert!(remove(&path).unwrap());
         assert!(!remove(&path).unwrap());
@@ -180,7 +180,7 @@ mod tests {
             let err = load(&path).unwrap_err();
             assert_eq!(err.code(), "config_error");
             assert!(err.to_string().contains("chmod 600"), "{err}");
-            assert!(!err.to_string().contains("plt_secret_value"));
+            assert!(!err.to_string().contains("oxt_secret_value"));
         }
         fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
         assert!(load(&path).unwrap().is_some());
@@ -190,9 +190,9 @@ mod tests {
     fn invalid_file_does_not_echo_content() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(FILE_NAME);
-        write_new_private(&path, b"token = \"plt_leak\"\napi_url = 3\n").unwrap();
+        write_new_private(&path, b"token = \"oxt_leak\"\napi_url = 3\n").unwrap();
         let err = load(&path).unwrap_err();
-        assert!(!err.to_string().contains("plt_leak"));
+        assert!(!err.to_string().contains("oxt_leak"));
     }
 
     #[test]

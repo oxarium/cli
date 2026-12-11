@@ -398,6 +398,6 @@ mod tests {
         assert_eq!(Error::client(ClientCode::NotLoggedIn, "x").exit(), Exit::Auth);
         assert_eq!(Error::not_found("x").exit(), Exit::NotFound);
         assert_eq!(Error::client(ClientCode::Network, "x").exit(), Exit::Error);
-        assert!(Error::client(ClientCode::NotLoggedIn, "x").hint().is_some_and(|h| h.contains("PAAS_TOKEN")));
+        assert!(Error::client(ClientCode::NotLoggedIn, "x").hint().is_some_and(|h| h.contains("OXA_TOKEN")));
     }
 }

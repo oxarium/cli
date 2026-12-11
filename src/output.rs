@@ -6,7 +6,7 @@
 //! - Colors only on a terminal, never with `NO_COLOR` or `TERM=dumb`. No spinners.
 //! - Every server-provided string in human output goes through
 //!   [`sanitize::display`] (see `sanitize.rs`).
-//! - Writes ignore errors such as a closed pipe (`paas ... | head`).
+//! - Writes ignore errors such as a closed pipe (`oxa ... | head`).
 
 use std::io::{IsTerminal, Write};
 

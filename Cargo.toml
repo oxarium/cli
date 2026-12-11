@@ -1,5 +1,5 @@
 [package]
-name = "paas-cli"
+name = "oxarium-cli"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.94"
@@ -7,8 +7,8 @@ publish = false
 description = "Command-line client and MCP server for the platform API"
 
 [[bin]]
-# Keep in sync with `brand::BIN_NAME` (the product name is not final).
-name = "paas"
+# Keep in sync with `brand::BIN_NAME` 
+name = "oxa"
 path = "src/main.rs"
 
 [dependencies]

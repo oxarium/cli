@@ -166,7 +166,7 @@ impl Server {
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_server_info(Implementation::new(brand::BIN_NAME, env!("CARGO_PKG_VERSION")))
+            .with_server_info(Implementation::new(brand::MCP_SERVER_NAME, env!("CARGO_PKG_VERSION")))
             .with_instructions(INSTRUCTIONS)
     }
 }
@@ -225,7 +225,7 @@ mod tests {
     #[test]
     fn info_names_the_server() {
         let info = server().get_info();
-        assert_eq!(info.server_info.name, brand::BIN_NAME);
+        assert_eq!(info.server_info.name, brand::MCP_SERVER_NAME);
         assert!(info.instructions.as_deref().is_some_and(|i| i.contains("held_for_approval")));
     }
 }

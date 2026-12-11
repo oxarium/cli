@@ -1,7 +1,7 @@
 //! Resolves which workspace, project and environment a command targets.
 //!
 //! Shared by the CLI and the MCP server. Selectors accept an id, a slug or a
-//! name. When a selector is absent, the link file (`.paas/project.json`)
+//! name. When a selector is absent, the link file (`.oxa/project.json`)
 //! provides it; for the workspace, a token that sees exactly one workspace
 //! (every API token does) needs no selector at all.
 

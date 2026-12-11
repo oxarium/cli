@@ -1,7 +1,7 @@
-//! `.paas/project.json`: the project a directory is linked to (like `vercel link`).
+//! `.oxa/project.json`: the project a directory is linked to (like `vercel link`).
 //!
 //! Commands look for it in the working directory and its parents. It holds ids
-//! and display names only, never secrets; `.paas/.gitignore` keeps it out of Git.
+//! and display names only, never secrets; `.oxa/.gitignore` keeps it out of Git.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -65,7 +65,7 @@ pub fn load(path: &Path) -> Result<Link> {
     Ok(link)
 }
 
-/// Writes `<dir>/.paas/project.json` and `<dir>/.paas/.gitignore`.
+/// Writes `<dir>/.oxa/project.json` and `<dir>/.oxa/.gitignore`.
 pub fn save(dir: &Path, link: &Link) -> Result<PathBuf> {
     let link_dir = dir.join(brand::LINK_DIR);
     fs::create_dir_all(&link_dir).map_err(|e| Error::io(&format!("cannot create {}", link_dir.display()), &e))?;
@@ -81,7 +81,7 @@ pub fn save(dir: &Path, link: &Link) -> Result<PathBuf> {
     Ok(path)
 }
 
-/// Removes the link file (and the `.paas` directory if nothing else is in it).
+/// Removes the link file (and the `.oxa` directory if nothing else is in it).
 pub fn remove(path: &Path) -> Result<()> {
     fs::remove_file(path).map_err(|e| Error::io(&format!("cannot delete {}", path.display()), &e))?;
     if let Some(dir) = path.parent() {
@@ -115,12 +115,12 @@ mod tests {
         fs::create_dir_all(&nested).unwrap();
         assert!(find(&nested).unwrap().is_none());
         let path = save(root.path(), &sample()).unwrap();
-        assert!(root.path().join(".paas/.gitignore").is_file());
+        assert!(root.path().join(".oxa/.gitignore").is_file());
         let found = find(&nested).unwrap().unwrap();
         assert_eq!(found.link, sample());
         assert_eq!(found.path, path);
         remove(&path).unwrap();
-        assert!(!root.path().join(".paas").exists());
+        assert!(!root.path().join(".oxa").exists());
     }
 
     #[test]

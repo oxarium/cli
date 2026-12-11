@@ -1,7 +1,7 @@
 //! Where the API URL and token come from.
 //!
-//! Order: `--api-url` flag, then `PAAS_API_URL`, then the credentials file.
-//! Token: `PAAS_TOKEN`, then the credentials file. A token read from the
+//! Order: `--api-url` flag, then `OXA_API_URL`, then the credentials file.
+//! Token: `OXA_TOKEN`, then the credentials file. A token read from the
 //! credentials file is only ever sent to the API URL it was stored with, so an
 //! environment variable or flag set by someone else (a project's `.envrc`, for
 //! example) cannot redirect the stored token to another host.
@@ -112,7 +112,7 @@ mod tests {
     const STORED: &str = "https://api.example.com";
 
     fn stored() -> Result<Stored> {
-        Ok(Some((Credentials { api_url: STORED.into(), token: "plt_file".into() }, PathBuf::from("/c.toml"))))
+        Ok(Some((Credentials { api_url: STORED.into(), token: "oxt_file".into() }, PathBuf::from("/c.toml"))))
     }
 
     fn sources(flag: Option<&str>, env_url: Option<&str>, env_token: Option<&str>) -> Sources {
@@ -125,17 +125,17 @@ mod tests {
 
     #[test]
     fn env_overrides_and_skips_file() {
-        let s = sources(None, Some("https://other.example.com"), Some("plt_env"))
+        let s = sources(None, Some("https://other.example.com"), Some("oxt_env"))
             .resolve(|| panic!("file must not be read"))
             .unwrap();
         assert_eq!(s.api_url.as_str(), "https://other.example.com");
-        assert_eq!(s.token.expose(), "plt_env");
+        assert_eq!(s.token.expose(), "oxt_env");
         assert_eq!(s.token_source, TokenSource::Env);
     }
 
     #[test]
     fn flag_beats_env_url() {
-        let s = sources(Some("https://flag.example.com"), Some("https://env.example.com"), Some("plt_env"))
+        let s = sources(Some("https://flag.example.com"), Some("https://env.example.com"), Some("oxt_env"))
             .resolve(|| panic!("file must not be read"))
             .unwrap();
         assert_eq!(s.api_url.as_str(), "https://flag.example.com");
@@ -143,14 +143,14 @@ mod tests {
 
     #[test]
     fn env_token_with_stored_url() {
-        let s = sources(None, None, Some("plt_env")).resolve(stored).unwrap();
-        assert_eq!((s.api_url.as_str(), s.token.expose()), (STORED, "plt_env"));
+        let s = sources(None, None, Some("oxt_env")).resolve(stored).unwrap();
+        assert_eq!((s.api_url.as_str(), s.token.expose()), (STORED, "oxt_env"));
     }
 
     #[test]
     fn stored_credentials() {
         let s = sources(None, None, None).resolve(stored).unwrap();
-        assert_eq!((s.api_url.as_str(), s.token.expose()), (STORED, "plt_file"));
+        assert_eq!((s.api_url.as_str(), s.token.expose()), (STORED, "oxt_file"));
         assert_eq!(s.token_source, TokenSource::File(PathBuf::from("/c.toml")));
         // The same URL spelled differently is fine.
         assert!(sources(Some("https://api.example.com/"), None, None).resolve(stored).is_ok());
@@ -161,7 +161,7 @@ mod tests {
         for (flag, env) in [(Some("https://evil.example.com"), None), (None, Some("https://evil.example.com"))] {
             let err = sources(flag, env, None).resolve(stored).unwrap_err();
             assert_eq!(err.code(), "config_error");
-            assert!(!err.to_string().contains("plt_file"));
+            assert!(!err.to_string().contains("oxt_file"));
         }
     }
 
@@ -170,7 +170,7 @@ mod tests {
         let err = sources(None, None, None).resolve(|| Ok(None)).unwrap_err();
         assert_eq!(err.code(), "not_logged_in");
         assert_eq!(err.exit(), crate::error::Exit::Auth);
-        let err = sources(None, None, Some("plt_env")).resolve(|| Ok(None)).unwrap_err();
+        let err = sources(None, None, Some("oxt_env")).resolve(|| Ok(None)).unwrap_err();
         assert_eq!(err.code(), "config_error");
     }
 

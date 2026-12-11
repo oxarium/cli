@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds a fully static Linux binary (musl) in a pinned Rust Alpine image.
-# Output: target/static/paas. Uses the host's cargo registry cache; the
+# Output: target/static/oxa. Uses the host's cargo registry cache; the
 # container runs as the calling user and writes only under target/.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -18,7 +18,7 @@ docker run --rm \
   -e CARGO_TARGET_DIR=/src/target/musl \
   -e CARGO_TERM_COLOR=never \
   "$image" \
-  sh -euc 'cargo build --release --locked && cp target/musl/release/paas target/static/paas'
+  sh -euc 'cargo build --release --locked && cp target/musl/release/oxa target/static/oxa'
 
-file target/static/paas 2>/dev/null || true
-ls -l target/static/paas
+file target/static/oxa 2>/dev/null || true
+ls -l target/static/oxa

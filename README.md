@@ -1,10 +1,10 @@
-# paas CLI and MCP server
+# Oxarium CLI and MCP server
 
-`paas` operates the platform from a terminal, a script or an AI agent. It talks to the same
+`oxa` operates Oxarium from a terminal, a script or an AI agent. It talks to the same
 public API as the dashboard (see `../contract/openapi.yaml`) with an API token, and
-`paas mcp` exposes the same operations to Claude Code, Cursor and other MCP clients.
+`oxa mcp` exposes the same operations to Claude Code, Cursor and other MCP clients.
 
-The product name is not final: the binary name, environment variable prefix and config
+The binary name, environment variable prefix and config
 directory are defined once in `src/brand.rs` (and the `[[bin]]` name in `Cargo.toml`).
 
 ## Install
@@ -12,9 +12,9 @@ directory are defined once in `src/brand.rs` (and the `[[bin]]` name in `Cargo.t
 Requires Rust 1.94 or newer.
 
 ```sh
-cargo build --release            # target/release/paas
-scripts/build-static.sh          # static Linux binary (musl) in Docker: target/static/paas
-install -m 0755 target/release/paas ~/.local/bin/paas
+cargo build --release            # target/release/oxa
+scripts/build-static.sh          # static Linux binary (musl) in Docker: target/static/oxa
+install -m 0755 target/release/oxa ~/.local/bin/oxa
 ```
 
 The binary has no runtime dependencies (TLS is rustls with the Mozilla root set built in).
@@ -24,14 +24,14 @@ The binary has no runtime dependencies (TLS is rustls with the Mozilla root set 
 Create an API token in the dashboard (Workspace → API tokens), then:
 
 ```sh
-paas login --api-url https://paas.example.com   # prompts for the token without echo
-printf '%s\n' "$TOKEN" | paas login --api-url https://paas.example.com   # or from stdin
-paas whoami                                      # token name, scopes, project pin, expiry, last use, workspace
-paas logout                                      # deletes the local copy; revoke it in the dashboard
+oxa login --api-url https://oxarium.example.com   # prompts for the token without echo
+printf '%s\n' "$TOKEN" | oxa login --api-url https://oxarium.example.com   # or from stdin
+oxa whoami                                      # token name, scopes, project pin, expiry, last use, workspace
+oxa logout                                      # deletes the local copy; revoke it in the dashboard
 ```
 
 The token is checked against the API before it is saved to
-`~/.config/paas/credentials.toml` (`$XDG_CONFIG_HOME` is honoured), mode `0600`. The CLI
+`~/.config/oxa/credentials.toml` (`$XDG_CONFIG_HOME` is honoured), mode `0600`. The CLI
 refuses to read that file if group or others can read it. The token is never printed; `whoami`
 shows only its first characters.
 
@@ -39,50 +39,50 @@ Agents and CI should use environment variables instead of the file:
 
 | Variable | Meaning |
 | --- | --- |
-| `PAAS_TOKEN` | API token; overrides the stored login |
-| `PAAS_API_URL` | API base URL, e.g. `https://paas.example.com` |
+| `OXA_TOKEN` | API token; overrides the stored login |
+| `OXA_API_URL` | API base URL, e.g. `https://oxarium.example.com` |
 | `NO_COLOR` | Disable colors (colors are only used on a terminal anyway) |
-| `PAAS_ALLOW_INSECURE_HTTP=1` | Allow `http://` to a non-loopback host (never do this in production) |
+| `OXA_ALLOW_INSECURE_HTTP=1` | Allow `http://` to a non-loopback host (never do this in production) |
 
 A stored token is only ever sent to the API URL it was stored for.
 
 ## Link a directory
 
 ```sh
-paas link shop                 # writes .paas/project.json (workspace and project ids)
-paas link shop --env production
-paas unlink
+oxa link shop                 # writes .oxa/project.json (workspace and project ids)
+oxa link shop --env production
+oxa unlink
 ```
 
 Commands run in that directory or below use the linked project (and environment, if set).
-`--workspace`, `--project` and `--env` override it for one command. `.paas/` contains a
+`--workspace`, `--project` and `--env` override it for one command. `.oxa/` contains a
 `.gitignore` so the link is not committed by accident; it holds ids only, no secrets.
 
 ## Commands
 
 ```sh
-paas workspaces list | get [WORKSPACE]
-paas projects list [--limit N | --all] [--cursor C]
-paas projects create NAME
-paas projects get [PROJECT]
-paas projects rename NEW_NAME [--project P]
-paas projects delete [PROJECT] [--confirm NAME]       # asks for the name; human-only in the API
-paas envs list
-paas envs create NAME                                  # preview environment
-paas envs delete NAME [--yes]
-paas vars list --env NAME                              # keys only; values are write-only
-paas vars set KEY --env NAME                           # value from hidden prompt or stdin
-paas vars set KEY --env NAME --from-file secret.pem    # exact file contents
-paas vars set KEY --env NAME --value V                 # works, but lands in shell history (warns)
-paas vars import .env --env NAME                       # "-" reads stdin
-paas vars unset KEY --env NAME [--yes]
-paas approvals list [--status pending|approved|rejected|expired] | get ID
-paas audit list [--action PREFIX] [--actor-type account|token|system] [--project P] [--limit N | --all]
-paas members list                                      # tokens need the members:read scope
+oxa workspaces list | get [WORKSPACE]
+oxa projects list [--limit N | --all] [--cursor C]
+oxa projects create NAME
+oxa projects get [PROJECT]
+oxa projects rename NEW_NAME [--project P]
+oxa projects delete [PROJECT] [--confirm NAME]       # asks for the name; human-only in the API
+oxa envs list
+oxa envs create NAME                                  # preview environment
+oxa envs delete NAME [--yes]
+oxa vars list --env NAME                              # keys only; values are write-only
+oxa vars set KEY --env NAME                           # value from hidden prompt or stdin
+oxa vars set KEY --env NAME --from-file secret.pem    # exact file contents
+oxa vars set KEY --env NAME --value V                 # works, but lands in shell history (warns)
+oxa vars import .env --env NAME                       # "-" reads stdin
+oxa vars unset KEY --env NAME [--yes]
+oxa approvals list [--status pending|approved|rejected|expired] | get ID
+oxa audit list [--action PREFIX] [--actor-type account|token|system] [--project P] [--limit N | --all]
+oxa members list                                      # tokens need the members:read scope
 ```
 
 Values are never echoed, logged or printed; `vars set` reads stdin with one trailing newline
-removed, so `printf '%s' "$VALUE" | paas vars set KEY` and `echo "$VALUE" | ...` both work.
+removed, so `printf '%s' "$VALUE" | oxa vars set KEY` and `echo "$VALUE" | ...` both work.
 
 Global options: `--json`, `--reason TEXT`, `--workspace`, `--project`, `--env`, `--api-url`.
 
@@ -91,7 +91,7 @@ deleting projects, approving or rejecting changes, managing members, invitations
 
 ### whoami
 
-`paas whoami` describes the token in use from `GET /v1/auth/token`: name, scopes, the project
+`oxa whoami` describes the token in use from `GET /v1/auth/token`: name, scopes, the project
 it is pinned to (if any), expiry and last use, and its workspace and role. `--json` prints an
 object with `api_url`, `token_source` (`env` or `credentials_file`), `token_prefix`, `token`
 (the API's `ApiToken` object, never the secret), `workspace` (the API's `Workspace`) and `link`
@@ -112,7 +112,7 @@ the dashboard. The CLI then prints `waiting for approval` with the approval id a
 code **10**. Approving is deliberately not possible from the CLI or the MCP server.
 
 ```console
-$ paas vars set DATABASE_URL --env production --reason "move to new cluster" < url.txt
+$ oxa vars set DATABASE_URL --env production --reason "move to new cluster" < url.txt
 held set DATABASE_URL in shop/production is waiting for approval
 approval id  0193b5e0-7c1a-7d2e-9f00-00000000000d
 expires      2026-12-18 09:00:00
@@ -155,20 +155,20 @@ followed. Only GET requests are retried (up to 3 times, exponential backoff with
 connection failures, 429 and 503, honouring `Retry-After` up to 20 s. Writes are never retried
 (a retried production write would create a second approval) until the API supports
 `Idempotency-Key`.
-`User-Agent: paas-cli/<version>`.
+`User-Agent: oxa-cli/<version>`.
 
 ## MCP server
 
-`paas mcp` runs an MCP server on stdio. It uses the same token as the CLI (`PAAS_TOKEN` /
-`PAAS_API_URL`, or the stored login) and the link of its working directory.
+`oxa mcp` runs an MCP server on stdio. It uses the same token as the CLI (`OXA_TOKEN` /
+`OXA_API_URL`, or the stored login) and the link of its working directory.
 
-`paas mcp --print-config [--client claude-code|cursor]` prints a ready-to-paste configuration
+`oxa mcp --print-config [--client claude-code|cursor]` prints a ready-to-paste configuration
 with the absolute path of the binary. It contains environment variable *names*, never a token.
 
 ### Claude Code
 
 ```sh
-claude mcp add --scope user paas -- paas mcp
+claude mcp add --scope user oxarium -- oxa mcp
 ```
 
 or add to `.mcp.json` in the project:
@@ -176,11 +176,11 @@ or add to `.mcp.json` in the project:
 ```json
 {
   "mcpServers": {
-    "paas": {
+    "oxarium": {
       "type": "stdio",
-      "command": "/usr/local/bin/paas",
+      "command": "/usr/local/bin/oxa",
       "args": ["mcp"],
-      "env": { "PAAS_API_URL": "${PAAS_API_URL:-}", "PAAS_TOKEN": "${PAAS_TOKEN:-}" }
+      "env": { "OXA_API_URL": "${OXA_API_URL:-}", "OXA_TOKEN": "${OXA_TOKEN:-}" }
     }
   }
 }
@@ -193,22 +193,22 @@ or add to `.mcp.json` in the project:
 ```json
 {
   "mcpServers": {
-    "paas": {
-      "command": "/usr/local/bin/paas",
+    "oxarium": {
+      "command": "/usr/local/bin/oxa",
       "args": ["mcp"],
-      "env": { "PAAS_API_URL": "${env:PAAS_API_URL}", "PAAS_TOKEN": "${env:PAAS_TOKEN}" }
+      "env": { "OXA_API_URL": "${env:OXA_API_URL}", "OXA_TOKEN": "${env:OXA_TOKEN}" }
     }
   }
 }
 ```
 
-Empty variables fall back to `paas login`'s stored credentials.
+Empty variables fall back to `oxa login`'s stored credentials.
 
 ### Tools
 
 | Tool | Does | Hints |
 | --- | --- | --- |
-| `whoami` | The token (name, scopes, project pin, expiry), its workspace and role, the link; same document as `paas whoami --json` | read-only |
+| `whoami` | The token (name, scopes, project pin, expiry), its workspace and role, the link; same document as `oxa whoami --json` | read-only |
 | `project_list` | Projects of the workspace (paged) | read-only |
 | `project_create` | Create a project | write |
 | `env_list` | Environments of a project with variable counts | read-only |
@@ -238,11 +238,11 @@ cargo audit && cargo deny check
 ```
 
 `scripts/e2e.sh` builds the backend image from `../backend` and starts it with Postgres as the
-compose project `paas-cli-test` (`tests/stack/compose.yaml`) on `127.0.0.1:8482` (API) and
+compose project `oxarium-cli-test` (`tests/stack/compose.yaml`) on `127.0.0.1:8482` (API) and
 `127.0.0.1:5482` (Postgres) with fresh random secrets, runs `tests/e2e.rs` (first-run setup,
 a cookie session for the human side, API tokens for the CLI and MCP server, approvals), and
 removes the stack afterwards (`KEEP_STACK=1` keeps it; `NO_BUILD=1` reuses the last
-`paas-backend:cli-test` image, e.g. while `../backend` is mid-change).
+`oxarium-backend:cli-test` image, e.g. while `../backend` is mid-change).
 
 Layout: `src/api/` (HTTP client, models, endpoints), `src/config/` (credentials and link
 files), `src/context.rs` (resolving workspace/project/environment selectors),

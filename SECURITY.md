@@ -1,4 +1,4 @@
-# Security notes: `paas` CLI and MCP server
+# Security notes: `oxa` CLI and MCP server
 
 This document describes how the CLI and the MCP server handle credentials and secret
 values, what an agent connected through MCP can and cannot do, and the review of the
@@ -21,12 +21,12 @@ in a public issue.
 
 ## API token
 
-- **Input.** `paas login` reads the token from a hidden prompt (no echo) or from stdin. There
+- **Input.** `oxa login` reads the token from a hidden prompt (no echo) or from stdin. There
   is deliberately no `--token` flag: arguments are visible in `ps` and shell history.
-  `PAAS_TOKEN` is the way to pass it non-interactively (agents, CI).
+  `OXA_TOKEN` is the way to pass it non-interactively (agents, CI).
 - **Verification before storage.** The token is used once (`GET /v1/workspaces`) before it is
   written; an invalid token is never stored.
-- **Storage.** `~/.config/paas/credentials.toml` (`$XDG_CONFIG_HOME` honoured). The directory
+- **Storage.** `~/.config/oxa/credentials.toml` (`$XDG_CONFIG_HOME` honoured). The directory
   is created `0700`; the file is written to a new temporary file created with mode `0600`
   (`O_EXCL`), synced and renamed into place, so it is never readable by others, not even
   briefly.
@@ -35,22 +35,22 @@ in a public issue.
   or others (`mode & 077 == 0`), otherwise the CLI refuses to read it and says
   `chmod 600 <path>`. A parse error does not quote the file (it could contain the token).
 - **Bound to its URL.** The stored token is only sent to the API URL it was stored with. If
-  `--api-url`/`PAAS_API_URL` names another server, the CLI refuses instead of sending the
-  stored token there. (`PAAS_TOKEN` is the caller's explicit choice and is used with the URL
+  `--api-url`/`OXA_API_URL` names another server, the CLI refuses instead of sending the
+  stored token there. (`OXA_TOKEN` is the caller's explicit choice and is used with the URL
   given.)
 - **Never printed.** The token type's `Debug` is redacted, the `Authorization` header is
-  marked sensitive, and no output path formats it. `whoami` shows only `plt_` and the next
+  marked sensitive, and no output path formats it. `whoami` shows only `oxt_` and the next
   four characters, plus the token's own description from `GET /v1/auth/token` (name,
   scopes, project pin, expiry, last use), which never contains the secret. The end-to-end tests check every CLI output and MCP response for the
   tokens and the variable values they set.
 - **Logout** deletes the file. The token itself stays valid until it is revoked in the
   dashboard; the CLI says so.
-- **Environment variables** override the file. `paas login` warns if `PAAS_TOKEN` is set,
+- **Environment variables** override the file. `oxa login` warns if `OXA_TOKEN` is set,
   since the stored login would not be used.
 
 ## Variable values
 
-- Read from a hidden prompt, stdin (`printf %s "$V" | paas vars set KEY`), a file
+- Read from a hidden prompt, stdin (`printf %s "$V" | oxa vars set KEY`), a file
   (`--from-file`, exact bytes) or a `.env` file (`vars import`). `--value` works but prints a
   warning that the value is now in the shell history and visible to other local users
   through the process list.
@@ -68,7 +68,7 @@ in a public issue.
   (X25519MLKEM768) preferred: values sent today should not be decryptable later.
   `openssl`, `native-tls`, `ring` and `h2` are banned in `deny.toml`.
 - `http://` is accepted only for loopback addresses (`127.0.0.0/8`, `::1`, `localhost`)
-  (and `*.localhost`) unless `PAAS_ALLOW_INSECURE_HTTP=1`. URLs with credentials, query strings or fragments are
+  (and `*.localhost`) unless `OXA_ALLOW_INSECURE_HTTP=1`. URLs with credentials, query strings or fragments are
   rejected.
 - Redirects are never followed (a redirect could carry the `Authorization` header to
   another host); a 3xx is reported as an error.
@@ -89,13 +89,13 @@ terminal, and never with `NO_COLOR`.
 
 ## The link file
 
-`paas link` writes `.paas/project.json` with ids only (no secrets) and a `.paas/.gitignore`
+`oxa link` writes `.oxa/project.json` with ids only (no secrets) and a `.oxa/.gitignore`
 containing `*`, so it is not committed by accident. Commands search for it upwards from the
 working directory. A repository you cloned could contain a crafted link pointing at another
-project your token can reach; `paas whoami` shows the link in use, and variable writes name
+project your token can reach; `oxa whoami` shows the link in use, and variable writes name
 the project and environment they changed. Prefer project-pinned tokens.
 
-## MCP server (`paas mcp`)
+## MCP server (`oxa mcp`)
 
 **Can** (with a token whose scopes allow it): list projects, environments, variable keys,
 approvals and audit events; create projects and preview environments; delete preview
@@ -110,7 +110,7 @@ any token, so they stay impossible even if the server were modified.
 
 - The token never appears in a tool result, an error or the server's stderr. If no
   credentials are configured, the server still starts and every tool returns
-  `not_logged_in` with a hint naming `PAAS_TOKEN`, so the agent can tell its user.
+  `not_logged_in` with a hint naming `OXA_TOKEN`, so the agent can tell its user.
 - Annotations: reads are `readOnlyHint`; `env_delete`, `envvar_set` and `envvar_delete` are
   `destructiveHint` (clients typically ask the user before running them); `env_delete` is
   `idempotentHint`. Keep confirmation turned on for destructive tools.
@@ -121,7 +121,7 @@ any token, so they stay impossible even if the server were modified.
   returned as a tool error rather than ending the session.
 - Use the least privilege: a token pinned to one project, with only the scopes the agent
   needs (e.g. `projects:read variables:write` for an agent that only rotates variables).
-  `paas whoami` and the `whoami` tool show the scopes and pin of the token in use.
+  `oxa whoami` and the `whoami` tool show the scopes and pin of the token in use.
 
 ### Prompt injection
 

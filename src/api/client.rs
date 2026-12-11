@@ -43,7 +43,7 @@ impl Secret {
         &self.0
     }
 
-    /// The identifying prefix the dashboard shows, e.g. `plt_3fK9`.
+    /// The identifying prefix the dashboard shows, e.g. `oxt_3fK9`.
     pub fn display_prefix(&self) -> String {
         let shown: String = self.0.chars().take(brand::TOKEN_PREFIX.len() + 4).collect();
         format!("{shown}…")
@@ -315,9 +315,9 @@ mod tests {
 
     #[test]
     fn secret_is_redacted() {
-        let secret = Secret::new("plt_abcdEFGHijkl".into());
+        let secret = Secret::new("oxt_abcdEFGHijkl".into());
         assert_eq!(format!("{secret:?}"), "Secret([redacted])");
-        assert_eq!(secret.display_prefix(), "plt_abcd…");
+        assert_eq!(secret.display_prefix(), "oxt_abcd…");
         let client = Client::new(ApiUrl::parse("https://api.example.com").unwrap(), secret).unwrap();
         assert!(!format!("{client:?}").contains("abcdEFGH"));
         assert!(Client::new(ApiUrl::parse("https://api.example.com").unwrap(), Secret::new("a\nb".into())).is_err());

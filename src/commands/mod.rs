@@ -62,7 +62,7 @@ impl Session {
     }
 }
 
-/// The nearest `.paas/project.json` from the working directory.
+/// The nearest `.oxa/project.json` from the working directory.
 pub fn find_link() -> Result<Option<Linked>> {
     let cwd = std::env::current_dir().map_err(|e| crate::error::Error::io("cannot read the working directory", &e))?;
     config::link::find(&cwd)

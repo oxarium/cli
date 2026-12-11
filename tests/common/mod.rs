@@ -1,5 +1,5 @@
-//! Helpers shared by the integration tests: run the `paas` binary in an
-//! isolated environment (no inherited `PAAS_*`, private HOME and config dir).
+//! Helpers shared by the integration tests: run the `oxa` binary in an
+//! isolated environment (no inherited `OXA_*`, private HOME and config dir).
 
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used)]
 
@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-pub const BIN: &str = env!("CARGO_BIN_EXE_paas");
+pub const BIN: &str = env!("CARGO_BIN_EXE_oxa");
 
 /// A private HOME / XDG_CONFIG_HOME / working directory for one test.
 pub struct Sandbox {
@@ -40,7 +40,7 @@ impl Sandbox {
     }
 
     pub fn credentials_path(&self) -> PathBuf {
-        self.config_dir().join("paas").join("credentials.toml")
+        self.config_dir().join("oxa").join("credentials.toml")
     }
 
     pub fn with(mut self, key: &str, value: &str) -> Self {
@@ -107,7 +107,7 @@ pub struct Out {
 impl Out {
     #[track_caller]
     pub fn expect(&self, code: i32) -> &Self {
-        assert_eq!(self.code, code, "paas {:?}\nstdout: {}\nstderr: {}", self.args, self.stdout, self.stderr);
+        assert_eq!(self.code, code, "oxa {:?}\nstdout: {}\nstderr: {}", self.args, self.stdout, self.stderr);
         self
     }
 
@@ -128,7 +128,7 @@ impl Out {
     }
 }
 
-/// A minimal MCP client speaking JSON-RPC over the stdio of `paas mcp`.
+/// A minimal MCP client speaking JSON-RPC over the stdio of `oxa mcp`.
 pub struct McpClient {
     child: Child,
     stdin: Option<ChildStdin>,
@@ -193,7 +193,7 @@ impl McpClient {
         let init = self.request(
             "initialize",
             json!({"protocolVersion": protocol_version, "capabilities": {},
-                   "clientInfo": {"name": "paas-tests", "version": "1"}}),
+                   "clientInfo": {"name": "oxa-tests", "version": "1"}}),
         );
         self.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
         init["result"].clone()

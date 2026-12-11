@@ -1,5 +1,5 @@
 //! End-to-end tests against a real backend. Run with `scripts/e2e.sh`, which
-//! starts an isolated stack (127.0.0.1:8482) and sets PAAS_E2E_*; without
+//! starts an isolated stack (127.0.0.1:8482) and sets OXA_E2E_*; without
 //! those variables every test here is skipped.
 //!
 //! A human account (cookie session) is bootstrapped over HTTP: first-run
@@ -131,9 +131,9 @@ static TRANSCRIPT: Mutex<String> = Mutex::new(String::new());
 
 fn boot() -> Option<&'static Boot> {
     BOOT.get_or_init(|| {
-        let api = std::env::var("PAAS_E2E_API_URL").ok()?;
-        let setup_token = std::env::var("PAAS_E2E_SETUP_TOKEN").ok()?;
-        let origin = std::env::var("PAAS_E2E_ORIGIN").unwrap_or_else(|_| "http://127.0.0.1:5182".into());
+        let api = std::env::var("OXA_E2E_API_URL").ok()?;
+        let setup_token = std::env::var("OXA_E2E_SETUP_TOKEN").ok()?;
+        let origin = std::env::var("OXA_E2E_ORIGIN").unwrap_or_else(|_| "http://127.0.0.1:5182".into());
         let human = Human::sign_in(&api, &origin, &setup_token);
         let token = human.create_token("e2e-agent", &ALL_SCOPES);
         let read_only_token = human.create_token("e2e-read-only", &["projects:read"]);
@@ -141,7 +141,7 @@ fn boot() -> Option<&'static Boot> {
     })
     .as_ref()
     .or_else(|| {
-        eprintln!("skipped: run scripts/e2e.sh (PAAS_E2E_API_URL is not set)");
+        eprintln!("skipped: run scripts/e2e.sh (OXA_E2E_API_URL is not set)");
         None
     })
 }
@@ -152,11 +152,11 @@ fn unique(prefix: &str) -> String {
 }
 
 fn sandbox(boot: &Boot, token: &str) -> Sandbox {
-    Sandbox::new().with("PAAS_API_URL", &boot.api).with("PAAS_TOKEN", token)
+    Sandbox::new().with("OXA_API_URL", &boot.api).with("OXA_TOKEN", token)
 }
 
 /// Runs the CLI, records its output for the leak check.
-fn paas(sb: &Sandbox, args: &[&str], stdin: &str) -> Out {
+fn oxa(sb: &Sandbox, args: &[&str], stdin: &str) -> Out {
     let out = sb.run(args, stdin);
     TRANSCRIPT.lock().unwrap().push_str(&out.all_output());
     out
@@ -178,24 +178,24 @@ fn cli_projects_environments_variables() {
     let name = unique("cli-flow");
     let secret = "s3cr3t-preview-value";
 
-    let who = paas(&sb, &["--json", "whoami"], "");
+    let who = oxa(&sb, &["--json", "whoami"], "");
     who.expect(0);
     let who = who.json();
     assert_eq!(who["workspace"]["id"], boot.human.workspace_id.as_str());
     assert_eq!(who["token_source"], "env");
-    assert!(who["token_prefix"].as_str().unwrap().starts_with("plt_"));
+    assert!(who["token_prefix"].as_str().unwrap().starts_with("oxt_"));
 
-    let created = paas(&sb, &["--json", "projects", "create", &name, "--reason", "e2e: create"], "");
+    let created = oxa(&sb, &["--json", "projects", "create", &name, "--reason", "e2e: create"], "");
     created.expect(0);
     let project_id = created.json()["id"].as_str().unwrap().to_owned();
 
     // Link, then work without --project.
-    let linked = paas(&sb, &["link", &name], "");
+    let linked = oxa(&sb, &["link", &name], "");
     linked.expect(0);
-    assert!(sb.work().join(".paas/project.json").is_file());
-    assert!(sb.work().join(".paas/.gitignore").is_file());
+    assert!(sb.work().join(".oxa/project.json").is_file());
+    assert!(sb.work().join(".oxa/.gitignore").is_file());
     let link: Value =
-        serde_json::from_str(&std::fs::read_to_string(sb.work().join(".paas/project.json")).unwrap()).unwrap();
+        serde_json::from_str(&std::fs::read_to_string(sb.work().join(".oxa/project.json")).unwrap()).unwrap();
     assert_eq!(link["project_id"], project_id.as_str());
     let sub = sb.work().join("src/deep");
     std::fs::create_dir_all(&sub).unwrap();
@@ -203,17 +203,17 @@ fn cli_projects_environments_variables() {
     envs.expect(0);
     assert_eq!(envs.json()["data"][0]["kind"], "production", "link is found from a subdirectory");
 
-    paas(&sb, &["envs", "create", "preview-1", "--reason", "e2e"], "").expect(0);
-    let envs = paas(&sb, &["--json", "envs", "list"], "");
+    oxa(&sb, &["envs", "create", "preview-1", "--reason", "e2e"], "").expect(0);
+    let envs = oxa(&sb, &["--json", "envs", "list"], "");
     let names: Vec<String> =
         envs.json()["data"].as_array().unwrap().iter().map(|e| e["name"].as_str().unwrap().to_owned()).collect();
     assert_eq!(names, ["production", "preview-1"]);
-    let table = paas(&sb, &["envs", "list"], "");
+    let table = oxa(&sb, &["envs", "list"], "");
     table.expect(0);
     assert!(table.stdout.starts_with("NAME"), "{}", table.stdout);
 
     // Set from stdin, import a .env, list keys only.
-    let set = paas(&sb, &["vars", "set", "API_KEY", "--env", "preview-1"], &format!("{secret}\n"));
+    let set = oxa(&sb, &["vars", "set", "API_KEY", "--env", "preview-1"], &format!("{secret}\n"));
     set.expect(0);
     assert!(set.stdout.contains("Set API_KEY"));
     std::fs::write(
@@ -221,31 +221,31 @@ fn cli_projects_environments_variables() {
         "# comment\nDATABASE_URL=\"postgres://u:pw-in-dotenv@db/x\"\nexport MULTI='line1\nline2'\nEMPTY=\n",
     )
     .unwrap();
-    let import = paas(&sb, &["--json", "vars", "import", ".env", "--env", "preview-1"], "");
+    let import = oxa(&sb, &["--json", "vars", "import", ".env", "--env", "preview-1"], "");
     import.expect(0);
     assert_eq!(import.json()["data"].as_array().unwrap().len(), 3);
-    let vars = paas(&sb, &["--json", "vars", "list", "--env", "preview-1"], "");
+    let vars = oxa(&sb, &["--json", "vars", "list", "--env", "preview-1"], "");
     vars.expect(0);
     let vars = vars.json();
     let keys: Vec<&str> = vars["data"].as_array().unwrap().iter().map(|v| v["key"].as_str().unwrap()).collect();
     assert_eq!(keys, ["API_KEY", "DATABASE_URL", "EMPTY", "MULTI"]);
 
     // Unset needs --yes without a terminal.
-    paas(&sb, &["vars", "unset", "EMPTY", "--env", "preview-1"], "").expect(2);
-    paas(&sb, &["vars", "unset", "EMPTY", "--env", "preview-1", "--yes"], "").expect(0);
+    oxa(&sb, &["vars", "unset", "EMPTY", "--env", "preview-1"], "").expect(2);
+    oxa(&sb, &["vars", "unset", "EMPTY", "--env", "preview-1", "--yes"], "").expect(0);
 
-    paas(&sb, &["projects", "rename", &format!("{name}-renamed")], "").expect(0);
-    let got = paas(&sb, &["--json", "projects", "get"], "");
+    oxa(&sb, &["projects", "rename", &format!("{name}-renamed")], "").expect(0);
+    let got = oxa(&sb, &["--json", "projects", "get"], "");
     got.expect(0);
     assert_eq!(got.json()["name"], format!("{name}-renamed"));
 
-    paas(&sb, &["envs", "delete", "preview-1", "--yes"], "").expect(0);
-    let prod = paas(&sb, &["--json", "envs", "delete", "production", "--yes"], "");
+    oxa(&sb, &["envs", "delete", "preview-1", "--yes"], "").expect(0);
+    let prod = oxa(&sb, &["--json", "envs", "delete", "production", "--yes"], "");
     prod.expect(5); // 409 production_protected
     assert_eq!(prod.problem()["code"], "production_protected");
 
-    paas(&sb, &["unlink"], "").expect(0);
-    assert!(!sb.work().join(".paas").exists());
+    oxa(&sb, &["unlink"], "").expect(0);
+    assert!(!sb.work().join(".oxa").exists());
     assert_no_leaks(boot, &[secret, "pw-in-dotenv", "line1\nline2"]);
 }
 
@@ -255,9 +255,9 @@ fn cli_production_changes_wait_for_approval() {
     let sb = sandbox(boot, &boot.token);
     let name = unique("cli-approval");
     let secret = "prod-db-secret-value";
-    paas(&sb, &["projects", "create", &name], "").expect(0);
+    oxa(&sb, &["projects", "create", &name], "").expect(0);
 
-    let held = paas(
+    let held = oxa(
         &sb,
         &["--json", "vars", "set", "DB_PASSWORD", "--project", &name, "--env", "production", "--reason", "rotate db"],
         secret,
@@ -269,33 +269,33 @@ fn cli_production_changes_wait_for_approval() {
     let approval_id = approval["id"].as_str().unwrap().to_owned();
 
     // Not applied yet.
-    let vars = paas(&sb, &["--json", "vars", "list", "--project", &name, "--env", "production"], "");
+    let vars = oxa(&sb, &["--json", "vars", "list", "--project", &name, "--env", "production"], "");
     assert_eq!(vars.json()["data"].as_array().unwrap().len(), 0);
 
-    let pending = paas(&sb, &["--json", "approvals", "list", "--status", "pending", "--all"], "");
+    let pending = oxa(&sb, &["--json", "approvals", "list", "--status", "pending", "--all"], "");
     pending.expect(0);
     assert!(pending.json()["data"].as_array().unwrap().iter().any(|a| a["id"] == approval_id.as_str()));
-    let shown = paas(&sb, &["approvals", "get", &approval_id], "");
+    let shown = oxa(&sb, &["approvals", "get", &approval_id], "");
     shown.expect(0);
     assert!(shown.stdout.contains("DB_PASSWORD") && shown.stdout.contains("pending"));
 
     boot.human.approve(&approval_id);
-    let vars = paas(&sb, &["--json", "vars", "list", "--project", &name, "--env", "production"], "");
+    let vars = oxa(&sb, &["--json", "vars", "list", "--project", &name, "--env", "production"], "");
     assert_eq!(vars.json()["data"][0]["key"], "DB_PASSWORD");
 
     // A delete is held too; human output explains it.
-    let held = paas(&sb, &["vars", "unset", "DB_PASSWORD", "--project", &name, "--env", "production", "--yes"], "");
+    let held = oxa(&sb, &["vars", "unset", "DB_PASSWORD", "--project", &name, "--env", "production", "--yes"], "");
     held.expect(10);
     assert!(held.stdout.contains("waiting for approval"), "{}", held.stdout);
     let approval_id = held.stdout.lines().find_map(|l| l.strip_prefix("approval id")).unwrap().trim().to_owned();
     boot.human.reject(&approval_id);
-    let after = paas(&sb, &["--json", "approvals", "get", &approval_id], "");
+    let after = oxa(&sb, &["--json", "approvals", "get", &approval_id], "");
     assert_eq!(after.json()["status"], "rejected");
-    let vars = paas(&sb, &["--json", "vars", "list", "--project", &name, "--env", "production"], "");
+    let vars = oxa(&sb, &["--json", "vars", "list", "--project", &name, "--env", "production"], "");
     assert_eq!(vars.json()["data"].as_array().unwrap().len(), 1, "rejected delete changed nothing");
 
     // The reason is stored when the backend supports X-Change-Reason (contract, iteration 2).
-    let audit = paas(&sb, &["--json", "audit", "list", "--project", &name, "--all"], "");
+    let audit = oxa(&sb, &["--json", "audit", "list", "--project", &name, "--all"], "");
     audit.expect(0);
     let events = audit.json()["data"].as_array().unwrap().clone();
     assert!(events.iter().any(|e| e["action"] == "approval.requested"), "{events:?}");
@@ -313,39 +313,39 @@ fn cli_errors_and_permissions() {
     let Some(boot) = boot() else { return };
     let sb = sandbox(boot, &boot.token);
     let name = unique("cli-errors");
-    paas(&sb, &["projects", "create", &name], "").expect(0);
+    oxa(&sb, &["projects", "create", &name], "").expect(0);
 
-    let missing = paas(&sb, &["--json", "projects", "get", "--project", "does-not-exist"], "");
+    let missing = oxa(&sb, &["--json", "projects", "get", "--project", "does-not-exist"], "");
     missing.expect(4);
     assert_eq!(missing.problem()["code"], "not_found");
-    paas(&sb, &["--json", "projects", "get", "--project", "0193b5e0-7c1a-7d2e-9f00-0123456789ab"], "").expect(4);
+    oxa(&sb, &["--json", "projects", "get", "--project", "0193b5e0-7c1a-7d2e-9f00-0123456789ab"], "").expect(4);
 
-    paas(&sb, &["envs", "create", "dup", "--project", &name], "").expect(0);
-    let dup = paas(&sb, &["--json", "envs", "create", "dup", "--project", &name], "");
+    oxa(&sb, &["envs", "create", "dup", "--project", &name], "").expect(0);
+    let dup = oxa(&sb, &["--json", "envs", "create", "dup", "--project", &name], "");
     dup.expect(5);
     assert!(dup.stdout.is_empty());
-    let invalid = paas(&sb, &["--json", "envs", "create", "Not Valid", "--project", &name], "");
+    let invalid = oxa(&sb, &["--json", "envs", "create", "Not Valid", "--project", &name], "");
     invalid.expect(5);
     assert_eq!(invalid.problem()["code"], "validation_failed");
 
     // Human-only actions are forbidden to tokens.
-    paas(&sb, &["members", "list"], "").expect(3);
-    let delete = paas(&sb, &["--json", "projects", "delete", &name, "--confirm", &name], "");
+    oxa(&sb, &["members", "list"], "").expect(3);
+    let delete = oxa(&sb, &["--json", "projects", "delete", &name, "--confirm", &name], "");
     delete.expect(3);
     assert_eq!(delete.problem()["code"], "forbidden");
-    paas(&sb, &["projects", "delete", &name], "").expect(2);
+    oxa(&sb, &["projects", "delete", &name], "").expect(2);
 
     // Scopes: a read-only token can list but not write.
     let ro = sandbox(boot, &boot.read_only_token);
-    paas(&ro, &["projects", "list"], "").expect(0);
-    let denied = paas(&ro, &["--json", "projects", "create", &unique("ro")], "");
+    oxa(&ro, &["projects", "list"], "").expect(0);
+    let denied = oxa(&ro, &["--json", "projects", "create", &unique("ro")], "");
     denied.expect(3);
     assert_eq!(denied.problem()["code"], "forbidden");
-    paas(&ro, &["vars", "list", "--project", &name, "--env", "production"], "").expect(3);
+    oxa(&ro, &["vars", "list", "--project", &name, "--env", "production"], "").expect(3);
 
     // A wrong token.
-    let bad = sandbox(boot, "plt_00000000000000000000000000000000000000000000");
-    let out = paas(&bad, &["--json", "whoami"], "");
+    let bad = sandbox(boot, "oxt_00000000000000000000000000000000000000000000");
+    let out = oxa(&bad, &["--json", "whoami"], "");
     out.expect(3);
     assert_eq!(out.problem()["code"], "unauthenticated");
     assert_no_leaks(boot, &[]);
@@ -357,14 +357,14 @@ fn cli_token_details_and_members() {
     let sb = sandbox(boot, &boot.token);
     let mut secrets = Vec::new();
 
-    let who = paas(&sb, &["--json", "whoami"], "");
+    let who = oxa(&sb, &["--json", "whoami"], "");
     who.expect(0);
     let who = who.json();
     assert_eq!(who["workspace"]["id"], boot.human.workspace_id.as_str());
     if who["token"].is_null() {
         // Older API without GET /v1/auth/token: whoami falls back to the workspace list.
         eprintln!("note: GET /v1/auth/token is not available; token details not checked");
-        let human = paas(&sb, &["whoami"], "");
+        let human = oxa(&sb, &["whoami"], "");
         human.expect(0);
         assert!(human.stderr.contains("does not report token details"), "{}", human.stderr);
     } else {
@@ -377,17 +377,17 @@ fn cli_token_details_and_members() {
         assert_eq!(scopes, expected);
         assert!(token["project_id"].is_null());
         assert!(boot.token.starts_with(token["prefix"].as_str().unwrap()));
-        let human = paas(&sb, &["whoami"], "");
+        let human = oxa(&sb, &["whoami"], "");
         human.expect(0);
         assert!(human.stdout.contains("e2e-agent") && human.stdout.contains("all projects"), "{}", human.stdout);
 
         // A project-pinned token shows its pin.
         let name = unique("pinned");
-        let created = paas(&sb, &["--json", "projects", "create", &name], "");
+        let created = oxa(&sb, &["--json", "projects", "create", &name], "");
         created.expect(0);
         let project_id = created.json()["id"].as_str().unwrap().to_owned();
         let pinned = boot.human.try_create_token(&unique("e2e-pinned"), &["projects:read"], Some(&project_id)).unwrap();
-        let out = paas(&sandbox(boot, &pinned), &["whoami"], "");
+        let out = oxa(&sandbox(boot, &pinned), &["whoami"], "");
         out.expect(0);
         assert!(out.stdout.contains(&format!("{name} only (pinned")), "{}", out.stdout);
         secrets.push(pinned);
@@ -397,10 +397,10 @@ fn cli_token_details_and_members() {
     // see cli_errors_and_permissions).
     match boot.human.try_create_token(&unique("e2e-members"), &["members:read"], None) {
         Ok(token) => {
-            let out = paas(&sandbox(boot, &token), &["--json", "members", "list"], "");
+            let out = oxa(&sandbox(boot, &token), &["--json", "members", "list"], "");
             out.expect(0);
             assert!(out.json()["data"].as_array().unwrap().iter().any(|m| m["email"] == EMAIL));
-            let table = paas(&sandbox(boot, &token), &["members", "list"], "");
+            let table = oxa(&sandbox(boot, &token), &["members", "list"], "");
             table.expect(0);
             assert!(table.stdout.contains(EMAIL));
             secrets.push(token);
@@ -416,33 +416,33 @@ fn cli_pagination_and_audit() {
     let Some(boot) = boot() else { return };
     let sb = sandbox(boot, &boot.token);
     for i in 0..3 {
-        paas(&sb, &["projects", "create", &unique(&format!("page-{i}"))], "").expect(0);
+        oxa(&sb, &["projects", "create", &unique(&format!("page-{i}"))], "").expect(0);
     }
-    let first = paas(&sb, &["--json", "projects", "list", "--limit", "2"], "");
+    let first = oxa(&sb, &["--json", "projects", "list", "--limit", "2"], "");
     first.expect(0);
     let first = first.json();
     assert_eq!(first["data"].as_array().unwrap().len(), 2);
     let cursor = first["next_cursor"].as_str().expect("more pages").to_owned();
-    let next = paas(&sb, &["--json", "projects", "list", "--limit", "2", "--cursor", &cursor], "");
+    let next = oxa(&sb, &["--json", "projects", "list", "--limit", "2", "--cursor", &cursor], "");
     next.expect(0);
     assert_ne!(next.json()["data"][0]["id"], first["data"][0]["id"]);
-    let all = paas(&sb, &["--json", "projects", "list", "--all"], "");
+    let all = oxa(&sb, &["--json", "projects", "list", "--all"], "");
     let total = all.json()["data"].as_array().unwrap().len();
     assert!(total >= 3);
     assert!(all.json()["next_cursor"].is_null());
-    let human = paas(&sb, &["projects", "list", "--limit", "1"], "");
+    let human = oxa(&sb, &["projects", "list", "--limit", "1"], "");
     human.expect(0);
     assert!(human.stderr.contains("--cursor"), "{}", human.stderr);
 
     let audit =
-        paas(&sb, &["--json", "audit", "list", "--limit", "3", "--action", "project.", "--actor-type", "token"], "");
+        oxa(&sb, &["--json", "audit", "list", "--limit", "3", "--action", "project.", "--actor-type", "token"], "");
     audit.expect(0);
     let events = audit.json()["data"].as_array().unwrap().clone();
     assert_eq!(events.len(), 3);
     assert!(
         events.iter().all(|e| e["action"].as_str().unwrap().starts_with("project.") && e["actor"]["type"] == "token")
     );
-    let audit = paas(&sb, &["audit", "list", "--limit", "120"], "");
+    let audit = oxa(&sb, &["audit", "list", "--limit", "120"], "");
     audit.expect(0);
     assert!(audit.stdout.lines().count() > 3);
     assert_no_leaks(boot, &[]);
@@ -457,33 +457,33 @@ fn cli_login_credentials_logout() {
     let path = sb.credentials_path();
 
     // An invalid token is rejected and never stored.
-    let bad = paas(&sb, &["login", "--api-url", &boot.api], "plt_invalid_token_value_000000000000000000000\n");
+    let bad = oxa(&sb, &["login", "--api-url", &boot.api], "oxt_invalid_token_value_000000000000000000000\n");
     bad.expect(3);
     assert!(!path.exists());
 
-    let login = paas(&sb, &["login", "--api-url", &boot.api], &format!("{}\n", boot.token));
+    let login = oxa(&sb, &["login", "--api-url", &boot.api], &format!("{}\n", boot.token));
     login.expect(0);
     assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
     assert_eq!(std::fs::metadata(path.parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
 
-    let who = paas(&sb, &["--json", "whoami"], "");
+    let who = oxa(&sb, &["--json", "whoami"], "");
     who.expect(0);
     assert_eq!(who.json()["token_source"], "credentials_file");
 
     // The stored token is only sent to the URL it was stored for.
-    sb.set("PAAS_API_URL", &boot.api.replace("127.0.0.1", "localhost"));
-    let redirected = paas(&sb, &["whoami"], "");
+    sb.set("OXA_API_URL", &boot.api.replace("127.0.0.1", "localhost"));
+    let redirected = oxa(&sb, &["whoami"], "");
     redirected.expect(1);
     assert!(redirected.stderr.contains("belongs to"), "{}", redirected.stderr);
-    sb.unset("PAAS_API_URL");
+    sb.unset("OXA_API_URL");
 
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
-    paas(&sb, &["whoami"], "").expect(1);
+    oxa(&sb, &["whoami"], "").expect(1);
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
 
-    paas(&sb, &["logout"], "").expect(0);
+    oxa(&sb, &["logout"], "").expect(0);
     assert!(!path.exists());
-    let out = paas(&sb, &["--json", "whoami"], "");
+    let out = oxa(&sb, &["--json", "whoami"], "");
     out.expect(3);
     assert_eq!(out.problem()["code"], "not_logged_in");
     assert_no_leaks(boot, &[]);
@@ -509,7 +509,7 @@ fn mcp_end_to_end() {
     let mut mcp = McpClient::start(&sb);
     let info = mcp.initialize("2025-06-18");
     assert_eq!(info["protocolVersion"], "2025-06-18");
-    assert_eq!(info["serverInfo"]["name"], "paas");
+    assert_eq!(info["serverInfo"]["name"], "oxarium");
     assert!(info["capabilities"]["tools"].is_object());
     assert!(info["instructions"].as_str().unwrap().contains("held_for_approval"));
 
@@ -610,7 +610,7 @@ fn mcp_without_credentials_reports_it() {
     assert!(result_is_error(&result));
     let error = &structured(&result)["error"];
     assert_eq!(error["code"], "not_logged_in");
-    assert!(error["hint"].as_str().unwrap().contains("PAAS_TOKEN"));
+    assert!(error["hint"].as_str().unwrap().contains("OXA_TOKEN"));
     assert_eq!(finish(mcp), 0);
 }
 

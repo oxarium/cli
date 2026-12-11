@@ -10,13 +10,13 @@ const AFTER_HELP: &str = "\
 Exit codes: 0 ok, 1 error, 2 usage, 3 unauthenticated/forbidden, 4 not found,
 5 conflict/validation, 6 rate limited, 10 held for approval.
 
-Environment: PAAS_TOKEN, PAAS_API_URL override the stored login. NO_COLOR disables colors.";
+Environment: OXA_TOKEN, OXA_API_URL override the stored login. NO_COLOR disables colors.";
 
 #[derive(Debug, Parser)]
 #[command(
     name = brand::BIN_NAME,
     version,
-    about = "Operate the platform from a terminal or an AI agent",
+    about = "Operate Oxarium from a terminal or an AI agent",
     after_help = AFTER_HELP,
     propagate_version = true,
     disable_help_subcommand = true,
@@ -51,7 +51,7 @@ pub struct GlobalArgs {
     #[arg(long = "env", global = true, value_name = "NAME|ID")]
     pub env: Option<String>,
 
-    /// API base URL [env: PAAS_API_URL]
+    /// API base URL [env: OXA_API_URL]
     #[arg(long, global = true, value_name = "URL")]
     pub api_url: Option<String>,
 }
@@ -64,7 +64,7 @@ pub enum Command {
     Logout,
     /// Show the API, token source, workspace and link in use
     Whoami,
-    /// Link this directory to a project (writes .paas/project.json)
+    /// Link this directory to a project (writes .oxa/project.json)
     Link(LinkArgs),
     /// Remove the link of this directory
     Unlink,
@@ -314,7 +314,7 @@ mod tests {
     use clap::error::ErrorKind;
 
     fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
-        Cli::try_parse_from(std::iter::once("paas").chain(args.iter().copied()))
+        Cli::try_parse_from(std::iter::once("oxa").chain(args.iter().copied()))
     }
 
     #[test]

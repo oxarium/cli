@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 const PROJECT: &str = "0193b5e0-7c1a-7d2e-9f00-00000000000a";
 const ENV: &str = "0193b5e0-7c1a-7d2e-9f00-00000000000b";
-const TOKEN: &str = "plt_TestTokenValue1234567890";
+const TOKEN: &str = "oxt_TestTokenValue1234567890";
 
 /// A recorded request: request line, lowercase headers, body.
 #[derive(Clone, Debug)]
@@ -99,7 +99,7 @@ impl Mock {
     }
 
     fn sandbox(&self) -> Sandbox {
-        Sandbox::new().with("PAAS_API_URL", &self.url).with("PAAS_TOKEN", TOKEN)
+        Sandbox::new().with("OXA_API_URL", &self.url).with("OXA_TOKEN", TOKEN)
     }
 }
 
@@ -126,7 +126,7 @@ fn workspaces() -> Value {
 }
 
 fn token_info(project_id: Option<&str>) -> Value {
-    json!({"token": {"id": "0193b5e0-7c1a-7d2e-9f00-00000000000e", "name": "ci-deploy", "prefix": "plt_Test",
+    json!({"token": {"id": "0193b5e0-7c1a-7d2e-9f00-00000000000e", "name": "ci-deploy", "prefix": "oxt_Test",
                      "scopes": ["projects:read", "variables:write"], "project_id": project_id,
                      "expires_at": "2027-01-31T00:00:00Z", "last_used_at": "2026-12-11T09:30:00Z",
                      "created_by": {"type": "account", "id": "0193b5e0-7c1a-7d2e-9f00-00000000000f", "name": "Ana"},
@@ -157,7 +157,7 @@ fn sends_auth_user_agent_and_reason_headers() {
     let create = &reqs[1];
     assert!(create.line.starts_with("POST /v1/workspaces/0193b5e0-7c1a-7d2e-9f00-00000000000c/projects "));
     assert_eq!(create.header("authorization"), Some(format!("Bearer {TOKEN}").as_str()));
-    assert_eq!(create.header("user-agent"), Some(format!("paas-cli/{}", env!("CARGO_PKG_VERSION")).as_str()));
+    assert_eq!(create.header("user-agent"), Some(format!("oxa-cli/{}", env!("CARGO_PKG_VERSION")).as_str()));
     assert_eq!(create.header("content-type"), Some("application/json"));
     assert_eq!(create.header("x-change-reason"), Some("ünïcode change"));
     assert_eq!(serde_json::from_str::<Value>(&create.body).unwrap(), json!({"name": "shop"}));
@@ -327,7 +327,7 @@ fn not_logged_in_exits_3() {
 
 #[test]
 fn plain_http_to_remote_host_is_refused() {
-    let sandbox = Sandbox::new().with("PAAS_API_URL", "http://api.example.com").with("PAAS_TOKEN", TOKEN);
+    let sandbox = Sandbox::new().with("OXA_API_URL", "http://api.example.com").with("OXA_TOKEN", TOKEN);
     let out = sandbox.run(&["whoami"], "");
     out.expect(1);
     assert!(out.stderr.contains("plain http"), "{}", out.stderr);
@@ -363,7 +363,7 @@ fn whoami_shows_token_details() {
     let out = mock.sandbox().run(&["whoami"], "");
     out.expect(0);
     for expected in [
-        "ci-deploy (plt_Test…), from PAAS_TOKEN",
+        "ci-deploy (oxt_Test…), from OXA_TOKEN",
         "projects:read, variables:write",
         &format!("shop only (pinned, id {PROJECT})"),
         "2027-01-31 00:00:00",
@@ -405,7 +405,7 @@ fn whoami_falls_back_on_older_api() {
     let mock = Mock::start(vec![problem(404, "not_found"), ok(workspaces())]);
     let out = mock.sandbox().run(&["whoami"], "");
     out.expect(0);
-    assert!(out.stdout.contains("plt_Test…"), "{}", out.stdout);
+    assert!(out.stdout.contains("oxt_Test…"), "{}", out.stdout);
     assert!(out.stderr.contains("does not report token details"), "{}", out.stderr);
 
     // Only a 404 falls back: an invalid token is an error.
@@ -441,15 +441,15 @@ fn mcp_whoami_returns_token_details() {
 
 #[test]
 fn mcp_print_config_has_no_secrets() {
-    let sandbox = Sandbox::new().with("PAAS_TOKEN", TOKEN);
+    let sandbox = Sandbox::new().with("OXA_TOKEN", TOKEN);
     for client in ["claude-code", "cursor"] {
         let out = sandbox.run(&["--json", "mcp", "--print-config", "--client", client], "");
         out.expect(0);
         let config = out.json();
-        let server = &config["mcpServers"]["paas"];
+        let server = &config["mcpServers"]["oxarium"];
         assert_eq!(server["args"], json!(["mcp"]));
-        assert!(server["command"].as_str().unwrap().ends_with("paas"));
-        assert!(server["env"]["PAAS_TOKEN"].as_str().unwrap().starts_with("${"));
+        assert!(server["command"].as_str().unwrap().ends_with("oxa"));
+        assert!(server["env"]["OXA_TOKEN"].as_str().unwrap().starts_with("${"));
         assert!(!out.all_output().contains(TOKEN));
     }
 }

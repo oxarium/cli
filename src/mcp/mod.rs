@@ -1,7 +1,7 @@
-//! `paas mcp`: the MCP server on stdio, and `--print-config`.
+//! `oxa mcp`: the MCP server on stdio, and `--print-config`.
 //!
-//! The server uses the same credentials as the CLI (`PAAS_TOKEN` /
-//! `PAAS_API_URL` or the credentials file) and the link file of its working
+//! The server uses the same credentials as the CLI (`OXA_TOKEN` /
+//! `OXA_API_URL` or the credentials file) and the link file of its working
 //! directory. stdout carries only JSON-RPC; nothing else is printed there.
 
 mod server;
@@ -27,7 +27,7 @@ pub fn run(ctx: &Ctx, args: &McpArgs) -> Result<Exit> {
     if g.workspace.is_some() || g.project.is_some() || g.env.is_some() || g.reason.is_some() {
         return Err(Error::usage(
             "`mcp` takes the project and environment from tool arguments or the directory's link \
-             (`paas link`), and the reason from each tool call; drop --workspace/--project/--env/--reason",
+             (`oxa link`), and the reason from each tool call; drop --workspace/--project/--env/--reason",
         ));
     }
     let client = config::resolve(ctx.global.api_url.as_deref()).and_then(|s| s.client().map(|c| (s, c)));
@@ -68,9 +68,10 @@ fn print_config(ctx: &Ctx, client: McpClient) {
         let url = brand::env_var("API_URL");
         match client {
             McpClient::ClaudeCode => ctx.out.note(&format!(
-                "Save as .mcp.json in your project, or run:\n  claude mcp add --scope user {} -- {command} mcp\n\
+                "Save as .mcp.json in your project to add {} to Claude Code, or run:\n  claude mcp add --scope user {} -- {command} mcp\n\
                  {token} and {url} are read from your environment; leave them unset to use `{} login`.",
-                brand::BIN_NAME,
+                brand::PRODUCT_NAME,
+                brand::MCP_SERVER_NAME,
                 brand::BIN_NAME
             )),
             McpClient::Cursor => ctx.out.note(&format!(
@@ -101,7 +102,7 @@ pub fn config_snippet(client: McpClient, command: &str) -> Value {
     {
         map.insert("type".to_owned(), json!("stdio"));
     }
-    json!({ "mcpServers": { brand::BIN_NAME: server } })
+    json!({ "mcpServers": { brand::MCP_SERVER_NAME: server } })
 }
 
 #[cfg(test)]
@@ -110,17 +111,17 @@ mod tests {
 
     #[test]
     fn snippets_reference_env_vars_only() {
-        let claude = config_snippet(McpClient::ClaudeCode, "/usr/local/bin/paas");
-        let server = &claude["mcpServers"]["paas"];
+        let claude = config_snippet(McpClient::ClaudeCode, "/usr/local/bin/oxa");
+        let server = &claude["mcpServers"]["oxarium"];
         assert_eq!(server["type"], "stdio");
-        assert_eq!(server["command"], "/usr/local/bin/paas");
+        assert_eq!(server["command"], "/usr/local/bin/oxa");
         assert_eq!(server["args"], json!(["mcp"]));
-        assert_eq!(server["env"]["PAAS_TOKEN"], "${PAAS_TOKEN:-}");
-        assert_eq!(server["env"]["PAAS_API_URL"], "${PAAS_API_URL:-}");
+        assert_eq!(server["env"]["OXA_TOKEN"], "${OXA_TOKEN:-}");
+        assert_eq!(server["env"]["OXA_API_URL"], "${OXA_API_URL:-}");
 
-        let cursor = config_snippet(McpClient::Cursor, "paas");
-        let server = &cursor["mcpServers"]["paas"];
+        let cursor = config_snippet(McpClient::Cursor, "oxa");
+        let server = &cursor["mcpServers"]["oxarium"];
         assert!(server.get("type").is_none());
-        assert_eq!(server["env"]["PAAS_TOKEN"], "${env:PAAS_TOKEN}");
+        assert_eq!(server["env"]["OXA_TOKEN"], "${env:OXA_TOKEN}");
     }
 }
