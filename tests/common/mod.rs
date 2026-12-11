@@ -3,10 +3,13 @@
 
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used)]
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -214,4 +217,138 @@ pub fn structured(result: &Value) -> &Value {
     let text = result["content"][0]["text"].as_str().unwrap();
     assert_eq!(&serde_json::from_str::<Value>(text).unwrap(), content);
     content
+}
+
+// ---------------------------------------------------------------- scripted API
+
+pub const PROJECT: &str = "0193b5e0-7c1a-7d2e-9f00-00000000000a";
+pub const ENV: &str = "0193b5e0-7c1a-7d2e-9f00-00000000000b";
+pub const TOKEN: &str = "oxt_TestTokenValue1234567890";
+
+/// A recorded request: request line, lowercase headers, body.
+#[derive(Clone, Debug)]
+pub struct Request {
+    pub line: String,
+    pub headers: Vec<(String, String)>,
+    pub body: String,
+}
+
+impl Request {
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+    }
+}
+
+/// A scripted response: status, extra headers, body.
+pub type Reply = (u16, Vec<(&'static str, String)>, String);
+
+pub struct Mock {
+    pub url: String,
+    requests: Arc<Mutex<Vec<Request>>>,
+}
+
+impl Mock {
+    /// Serves `responses` in order (status, extra headers, body), then 500s.
+    pub fn start(responses: Vec<Reply>) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&requests);
+        thread::spawn(move || {
+            let mut responses = responses.into_iter();
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                    continue;
+                }
+                let mut headers = Vec::new();
+                loop {
+                    let mut h = String::new();
+                    reader.read_line(&mut h).unwrap();
+                    let h = h.trim_end();
+                    if h.is_empty() {
+                        break;
+                    }
+                    if let Some((k, v)) = h.split_once(':') {
+                        headers.push((k.trim().to_ascii_lowercase(), v.trim().to_owned()));
+                    }
+                }
+                let len: usize =
+                    headers.iter().find(|(k, _)| k == "content-length").map_or(0, |(_, v)| v.parse().unwrap());
+                let mut body = vec![0; len];
+                reader.read_exact(&mut body).unwrap();
+                recorded.lock().unwrap().push(Request {
+                    line: line.trim_end().to_owned(),
+                    headers,
+                    body: String::from_utf8_lossy(&body).into_owned(),
+                });
+                let (status, extra, body) =
+                    responses.next().unwrap_or((500, vec![], r#"{"code":"internal","status":500}"#.to_owned()));
+                let mut response =
+                    format!("HTTP/1.1 {status} X\r\nconnection: close\r\ncontent-length: {}\r\n", body.len());
+                if !body.is_empty() {
+                    response.push_str("content-type: application/json\r\n");
+                }
+                for (k, v) in extra {
+                    response.push_str(&format!("{k}: {v}\r\n"));
+                }
+                response.push_str("\r\n");
+                response.push_str(&body);
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+        Self { url, requests }
+    }
+
+    pub fn requests(&self) -> Vec<Request> {
+        self.requests.lock().unwrap().clone()
+    }
+
+    pub fn sandbox(&self) -> Sandbox {
+        Sandbox::new().with("OXA_API_URL", &self.url).with("OXA_TOKEN", TOKEN)
+    }
+}
+
+pub fn ok(body: Value) -> Reply {
+    (200, vec![], body.to_string())
+}
+
+pub fn problem(status: u16, code: &str) -> Reply {
+    (
+        status,
+        vec![],
+        json!({"type": "about:blank", "title": "x", "status": status, "code": code, "request_id": "r1"}).to_string(),
+    )
+}
+
+pub fn environments() -> Value {
+    json!({"data": [{"id": ENV, "project_id": PROJECT, "name": "production", "kind": "production",
+                     "variables_count": 0, "created_at": "2026-12-11T09:00:00Z"}]})
+}
+
+pub fn workspaces() -> Value {
+    json!({"data": [{"id": "0193b5e0-7c1a-7d2e-9f00-00000000000c", "name": "Acme", "slug": "acme",
+                     "role": "developer", "created_at": "2026-12-11T09:00:00Z"}]})
+}
+
+pub fn token_info(project_id: Option<&str>) -> Value {
+    json!({"token": {"id": "0193b5e0-7c1a-7d2e-9f00-00000000000e", "name": "ci-deploy", "prefix": "oxt_Test",
+                     "scopes": ["projects:read", "variables:write"], "project_id": project_id,
+                     "expires_at": "2027-01-31T00:00:00Z", "last_used_at": "2026-12-11T09:30:00Z",
+                     "created_by": {"type": "account", "id": "0193b5e0-7c1a-7d2e-9f00-00000000000f", "name": "Ana"},
+                     "created_at": "2026-12-01T09:00:00Z"},
+           "workspace": workspaces()["data"][0].clone()})
+}
+
+pub fn approval() -> Value {
+    json!({"id": "0193b5e0-7c1a-7d2e-9f00-00000000000d", "workspace_id": "w", "status": "pending",
+           "action": "variable.set",
+           "resource": {"project_id": PROJECT, "project_name": "shop", "environment_id": ENV,
+                        "environment_name": "production", "environment_kind": "production",
+                        "key": "API_KEY", "replaces_existing": false},
+           "requested_by": {"type": "token", "id": null, "name": "agent"},
+           "requested_at": "2026-12-11T09:00:00Z", "expires_at": "2026-12-18T09:00:00Z",
+           "decided_by": null, "decided_at": null, "note": null})
 }

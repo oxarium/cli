@@ -489,6 +489,194 @@ fn cli_login_credentials_logout() {
     assert_no_leaks(boot, &[]);
 }
 
+// ---------------------------------------------------------------- databases (iteration 3)
+
+/// A token with the database scopes, when the backend has managed databases
+/// (`/v1/meta` features). `None` skips the database scenarios.
+fn database_token(boot: &Boot) -> Option<&'static str> {
+    static TOKEN: OnceLock<Option<String>> = OnceLock::new();
+    TOKEN
+        .get_or_init(|| {
+            let (status, _, meta) = http("GET", &format!("{}/v1/meta", boot.api), None, &boot.human.origin, None);
+            let enabled =
+                status == 200 && meta["features"].as_array().is_some_and(|f| f.iter().any(|x| x == "databases"));
+            if !enabled {
+                eprintln!("skipped: the backend does not list the `databases` feature in /v1/meta");
+                return None;
+            }
+            let mut scopes = ALL_SCOPES.to_vec();
+            scopes.extend(["databases:read", "databases:write"]);
+            match boot.human.try_create_token("e2e-db", &scopes, None) {
+                Ok(token) => Some(token),
+                Err(body) => panic!("databases is a feature but the token was refused: {body}"),
+            }
+        })
+        .as_deref()
+}
+
+/// Polls `db info` until the database is ready.
+fn wait_ready(sb: &Sandbox, project: &str, env: &str) -> Value {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
+    loop {
+        let info = oxa(sb, &["--json", "db", "info", "--project", project, "--env", env], "");
+        info.expect(0);
+        let info = info.json();
+        match info["status"].as_str() {
+            Some("ready") => return info,
+            Some("failed") => panic!("the database failed: {info}"),
+            _ => {}
+        }
+        assert!(std::time::Instant::now() < deadline, "the database is not ready: {info}");
+        std::thread::sleep(std::time::Duration::from_secs(2));
+    }
+}
+
+/// A PostgreSQL 3.0 StartupMessage.
+fn startup_message(user: &str) -> Vec<u8> {
+    let payload = format!("user\0{user}\0database\0main\0\0");
+    let len = u32::try_from(8 + payload.len()).unwrap();
+    [len.to_be_bytes().as_slice(), &(3u32 << 16).to_be_bytes(), payload.as_bytes()].concat()
+}
+
+#[test]
+fn cli_database_console_and_managed_variables() {
+    let Some(boot) = boot() else { return };
+    let Some(token) = database_token(boot) else { return };
+    let sb = sandbox(boot, token);
+    let name = unique("cli-db");
+    oxa(&sb, &["projects", "create", &name], "").expect(0);
+    oxa(&sb, &["envs", "create", "dbtest", "--project", &name], "").expect(0);
+    let at = ["--project", name.as_str(), "--env", "dbtest"];
+    let with = |args: &[&'static str]| -> Vec<String> {
+        args.iter().copied().chain(at.iter().copied()).map(str::to_owned).collect()
+    };
+    let run = |args: Vec<String>, stdin: &str| {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        oxa(&sb, &args, stdin)
+    };
+
+    run(with(&["db", "info"]), "").expect(4);
+    run(with(&["db", "create", "--reason", "e2e"]), "").expect(0);
+    let info = wait_ready(&sb, &name, "dbtest");
+    let db_ref = info["ref"].as_str().unwrap().to_owned();
+    let list = run(vec!["--json".into(), "db".into(), "list".into(), "--project".into(), name.clone()], "");
+    assert_eq!(list.json()["data"][0]["ref"], db_ref.as_str());
+
+    // Managed variables: listed, refused, never retried.
+    let vars = run(with(&["--json", "vars", "list"]), "");
+    let vars = vars.json();
+    let url = vars["data"].as_array().unwrap().iter().find(|v| v["key"] == "DATABASE_URL").expect("DATABASE_URL");
+    assert_eq!(url["managed"], true);
+    let refused = run(with(&["--json", "vars", "set", "DATABASE_URL"]), "postgres://nope\n");
+    refused.expect(5);
+    assert_eq!(refused.problem()["code"], "variable_managed");
+
+    // Console: writes need --write; results in every format; errors with a caret.
+    run(with(&["db", "query", "--write", "create table items (id int primary key, name text)"]), "").expect(0);
+    run(with(&["db", "query", "--write", "insert into items values (1, '=1+2'), (2, null), (3, 'tab\there')"]), "")
+        .expect(0);
+    let read_only = run(with(&["--json", "db", "query", "insert into items values (4, 'x')"]), "");
+    assert_ne!(read_only.code, 0);
+    assert_eq!(read_only.problem()["sqlstate"], "25006", "read-only transaction");
+    let csv = run(with(&["db", "query", "select * from items order by id", "--format", "csv"]), "");
+    csv.expect(0);
+    assert_eq!(csv.stdout, "id,name\n1,\"'=1+2\"\n2,\n3,tab\there\n");
+    let tsv = run(with(&["db", "query", "select * from items order by id"]), "");
+    assert_eq!(tsv.stdout, "id\tname\n1\t=1+2\n2\t\\N\n3\ttab\\there\n");
+    let json = run(with(&["--json", "db", "query", "select count(*)::int as n from items"]), "");
+    assert_eq!(json.json()["rows"][0][0], 3);
+    let failed = run(with(&["db", "query", "select nme from items"]), "");
+    failed.expect(5);
+    assert!(failed.stderr.contains("LINE 1: select nme from items\n               ^"), "{}", failed.stderr);
+    let schema = run(with(&["--json", "db", "schema"]), "");
+    let schema = schema.json();
+    let public = schema["schemas"].as_array().unwrap().iter().find(|s| s["name"] == "public").unwrap();
+    assert!(public["tables"].as_array().unwrap().iter().any(|t| t["name"] == "items"));
+
+    run(with(&["db", "extensions", "add", "pg_trgm"]), "").expect(0);
+    run(with(&["db", "backups"]), "").expect(0);
+    run(with(&["db", "rotate", "--role", "app", "--yes"]), "").expect(0);
+
+    // Temporary logins.
+    let created = run(with(&["--json", "db", "sessions", "create", "--ttl", "10m"]), "");
+    created.expect(0);
+    let session_id = created.json()["id"].as_str().unwrap().to_owned();
+    let sessions = run(with(&["--json", "db", "sessions"]), "");
+    assert!(sessions.json()["data"].as_array().unwrap().iter().any(|s| s["id"] == session_id.as_str()));
+    assert!(!sessions.stdout.contains("password"));
+    let revoke: Vec<String> = with(&["db", "sessions", "revoke"]).into_iter().chain([session_id.clone()]).collect();
+    run(revoke, "").expect(0);
+    assert_no_leaks(boot, &[token]);
+}
+
+#[test]
+fn cli_database_tunnel() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::process::Stdio;
+
+    let Some(boot) = boot() else { return };
+    let Some(token) = database_token(boot) else { return };
+    let sb = sandbox(boot, token);
+    let name = unique("cli-tunnel");
+    oxa(&sb, &["projects", "create", &name], "").expect(0);
+    oxa(&sb, &["envs", "create", "tunnel", "--project", &name], "").expect(0);
+    oxa(&sb, &["db", "create", "--project", &name, "--env", "tunnel"], "").expect(0);
+    wait_ready(&sb, &name, "tunnel");
+
+    let mut child = sb
+        .command(&sb.work(), &["db", "tunnel", "--port", "0", "--ttl", "5m", "--project", &name, "--env", "tunnel"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut url = String::new();
+    BufReader::new(child.stdout.take().unwrap()).read_line(&mut url).unwrap();
+    assert!(url.ends_with("/main?sslmode=disable\n"), "{url}");
+    let user = url.trim_start_matches("postgres://").split(':').next().unwrap().to_owned();
+    let port: u16 = url.split("@127.0.0.1:").nth(1).unwrap().split('/').next().unwrap().parse().unwrap();
+
+    // Postgres answers a startup message through the tunnel with an
+    // authentication request ('R'), proving bytes flow both ways.
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(30))).unwrap();
+    stream.write_all(&startup_message(&user)).unwrap();
+    let mut first = [0u8; 1];
+    stream.read_exact(&mut first).unwrap();
+    assert_eq!(&first, b"R", "an authentication request from Postgres");
+    drop(stream);
+
+    let status = std::process::Command::new("kill").args(["-INT", &child.id().to_string()]).status().unwrap();
+    assert!(status.success());
+    let output = child.wait_with_output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    assert!(stderr.contains("Revoked the temporary login"), "{stderr}");
+    let sessions = oxa(&sb, &["--json", "db", "sessions", "--project", &name, "--env", "tunnel"], "");
+    assert!(sessions.json()["data"].as_array().unwrap().iter().all(|s| s["username"] != user.as_str()));
+}
+
+#[test]
+fn cli_database_production_approvals() {
+    let Some(boot) = boot() else { return };
+    let Some(token) = database_token(boot) else { return };
+    let sb = sandbox(boot, token);
+    let name = unique("cli-db-prod");
+    oxa(&sb, &["projects", "create", &name], "").expect(0);
+
+    // Creating the production database waits for a human.
+    let held = oxa(&sb, &["--json", "db", "create", "--project", &name, "--env", "production"], "");
+    held.expect(10);
+    let approval = held.json();
+    assert!(approval["action"].as_str().unwrap().starts_with("database."), "{approval}");
+    let id = approval["id"].as_str().unwrap().to_owned();
+    oxa(&sb, &["approvals", "wait", &id, "--timeout", "1s", "--interval", "200ms"], "").expect(10);
+    boot.human.reject(&id);
+    let waited = oxa(&sb, &["approvals", "wait", &id, "--timeout", "5s"], "");
+    waited.expect(11);
+    assert_no_leaks(boot, &[token]);
+}
+
 // ---------------------------------------------------------------- MCP
 
 /// Ends the session and records everything the server sent for the leak check.
@@ -514,11 +702,22 @@ fn mcp_end_to_end() {
     assert!(info["instructions"].as_str().unwrap().contains("held_for_approval"));
 
     let tools = mcp.request("tools/list", json!({}))["result"]["tools"].as_array().unwrap().clone();
-    assert_eq!(tools.len(), 11);
+    assert_eq!(tools.len(), 17);
     let annotation = |tool: &str, hint: &str| {
         tools.iter().find(|t| t["name"] == tool).unwrap_or_else(|| panic!("{tool}"))["annotations"][hint].clone()
     };
-    for read in ["whoami", "project_list", "env_list", "envvar_list", "approvals_list", "audit_list"] {
+    for read in [
+        "whoami",
+        "project_list",
+        "env_list",
+        "envvar_list",
+        "approvals_list",
+        "audit_list",
+        "db_list",
+        "db_info",
+        "db_schema",
+        "db_backups",
+    ] {
         assert_eq!(annotation(read, "readOnlyHint"), true, "{read}");
     }
     for (tool, destructive, idempotent) in [
@@ -527,6 +726,8 @@ fn mcp_end_to_end() {
         ("env_delete", true, true),
         ("envvar_set", true, false),
         ("envvar_delete", true, false),
+        ("db_query", true, false),
+        ("db_restore", true, false),
     ] {
         assert_eq!(annotation(tool, "readOnlyHint"), false, "{tool}");
         assert_eq!(annotation(tool, "destructiveHint"), destructive, "{tool}");

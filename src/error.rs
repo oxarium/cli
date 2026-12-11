@@ -20,6 +20,10 @@ pub enum Exit {
     Invalid = 5,
     RateLimited = 6,
     HeldForApproval = 10,
+    /// `approvals wait`: a human rejected the request.
+    Rejected = 11,
+    /// `approvals wait`: the request expired undecided.
+    Expired = 12,
 }
 
 impl Exit {
@@ -128,6 +132,23 @@ pub struct ApiError {
     /// The response body as received (or a synthesized problem if it was not JSON).
     pub raw: Value,
     pub retry_after: Option<u64>,
+    /// Extra lines for human output only (e.g. the statement with a caret);
+    /// already terminal-safe. Never part of the problem object.
+    pub context: Option<String>,
+    /// Replaces the generic hint for this code.
+    pub hint: Option<String>,
+}
+
+impl ApiError {
+    /// `query_failed`: the Postgres SQLSTATE.
+    pub fn sqlstate(&self) -> Option<&str> {
+        self.raw.get("sqlstate").and_then(Value::as_str)
+    }
+
+    /// `query_failed`: 1-based character position in the statement.
+    pub fn position(&self) -> Option<usize> {
+        self.raw.get("position").and_then(Value::as_u64).and_then(|p| usize::try_from(p).ok())
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -189,7 +210,34 @@ impl Error {
         if problem.title.is_empty() {
             problem.title = canonical_reason(status).to_owned();
         }
-        Self::Api(Box::new(ApiError { status, problem, raw, retry_after }))
+        Self::Api(Box::new(ApiError { status, problem, raw, retry_after, context: None, hint: None }))
+    }
+
+    /// Adds lines shown under the error in human output.
+    #[must_use]
+    pub fn with_context(mut self, context: Option<String>) -> Self {
+        if let (Self::Api(api), Some(context)) = (&mut self, context) {
+            api.context = Some(context);
+        }
+        self
+    }
+
+    /// Replaces the hint of an API error when `code` matches.
+    #[must_use]
+    pub fn with_hint_for(mut self, code: &str, hint: impl Into<String>) -> Self {
+        if let Self::Api(api) = &mut self
+            && api.problem.code == code
+        {
+            api.hint = Some(hint.into());
+        }
+        self
+    }
+
+    pub fn context(&self) -> Option<&str> {
+        match self {
+            Self::Api(api) => api.context.as_deref(),
+            Self::Client { .. } => None,
+        }
     }
 
     pub fn exit(&self) -> Exit {
@@ -223,6 +271,11 @@ impl Error {
     /// A short hint about what to do next, for humans and agents.
     pub fn hint(&self) -> Option<String> {
         let bin = crate::brand::BIN_NAME;
+        if let Self::Api(api) = self
+            && let Some(hint) = &api.hint
+        {
+            return Some(hint.clone());
+        }
         let hint = match self.code() {
             "unauthenticated" | "session_expired" => {
                 format!(
@@ -244,6 +297,31 @@ impl Error {
                     .to_owned()
             }
             "rate_limited" => "Too many requests; wait and retry.".to_owned(),
+            "variable_managed" => format!(
+                "This variable is written by the platform (the environment's database) and cannot be set or \
+                 deleted. To change the password in it, run `{bin} db rotate --role app` (or migration)."
+            ),
+            "database_exists" => format!("The environment already has a database: `{bin} db info`."),
+            "database_busy" => {
+                format!("A restore or move is in progress; wait until `{bin} db info` shows the status ready.")
+            }
+            "database_not_ready" => {
+                format!("The database is not ready (provisioning, sleeping, restoring or failed): `{bin} db info`.")
+            }
+            "extension_not_allowed" => format!("`{bin} db extensions` lists the extensions that can be installed."),
+            "extension_in_use" => format!(
+                "Objects depend on this extension (columns, indexes, functions). Drop or change them first, e.g. \
+                 with `{bin} db query --write`, then remove the extension; `{bin} db schema` lists the tables."
+            ),
+            "restore_target_out_of_range" => format!(
+                "Pick a time inside the restore window, or a backup name, shown by `{bin} db backups`. A database \
+                 with daily backups restores only to a backup (--backup), not to a time."
+            ),
+            "approval_invalid" => format!(
+                "The approval id does not match this exact request, was used already, was not approved, or is \
+                 older than 1 hour. Check it with `{bin} approvals get <id>`, or run the command without \
+                 --approval to request a new approval."
+            ),
             _ => return None,
         };
         Some(hint)
@@ -256,7 +334,11 @@ impl fmt::Display for Error {
             Self::Api(api) => {
                 let ApiError { status, problem, retry_after, .. } = api.as_ref();
                 let detail = problem.detail.as_deref().filter(|d| !d.is_empty()).unwrap_or(&problem.title);
-                write!(f, "{detail} ({status} {})", problem.code)?;
+                write!(f, "{detail} ({status} {}", problem.code)?;
+                if let Some(sqlstate) = api.sqlstate() {
+                    write!(f, ", SQLSTATE {sqlstate}")?;
+                }
+                f.write_str(")")?;
                 if !problem.errors.is_empty() {
                     let fields: Vec<String> =
                         problem.errors.iter().map(|e| format!("{}: {}", e.field, e.code)).collect();
@@ -340,6 +422,39 @@ mod tests {
         assert_eq!(Exit::Invalid.code(), 5);
         assert_eq!(Exit::RateLimited.code(), 6);
         assert_eq!(Exit::HeldForApproval.code(), 10);
+        assert_eq!(Exit::Rejected.code(), 11);
+        assert_eq!(Exit::Expired.code(), 12);
+    }
+
+    #[test]
+    fn query_failed_keeps_sqlstate_and_position() {
+        let body = json!({"type": "about:blank", "title": "Unprocessable Entity", "status": 422,
+            "code": "query_failed", "detail": "column \"nme\" does not exist", "sqlstate": "42703", "position": 8});
+        let err = Error::from_response(422, Some(body.clone()), None).with_context(Some("LINE 1: ...".into()));
+        assert_eq!(err.to_string(), "column \"nme\" does not exist (422 query_failed, SQLSTATE 42703)");
+        assert_eq!(err.to_problem_json(), body, "context never leaks into the problem object");
+        assert_eq!(err.context(), Some("LINE 1: ..."));
+        match &err {
+            Error::Api(api) => assert_eq!(api.position(), Some(8)),
+            Error::Client { .. } => panic!(),
+        }
+        assert_eq!(err.exit(), Exit::Invalid);
+    }
+
+    #[test]
+    fn hints_for_database_codes() {
+        let managed = Error::from_response(409, Some(json!({"code": "variable_managed"})), None);
+        assert!(managed.hint().is_some_and(|h| h.contains("db rotate")));
+        let in_use = Error::from_response(409, Some(json!({"code": "extension_in_use"})), None);
+        assert!(in_use.hint().is_some_and(|h| h.contains("depend")));
+        assert_eq!(in_use.exit(), Exit::Invalid);
+        let replaced = Error::from_response(403, Some(json!({"code": "forbidden"})), None)
+            .with_hint_for("forbidden", "dashboard only")
+            .with_hint_for("not_found", "ignored");
+        assert_eq!(replaced.hint().as_deref(), Some("dashboard only"));
+        let untouched =
+            Error::from_response(404, Some(json!({"code": "not_found"})), None).with_hint_for("forbidden", "x");
+        assert!(untouched.hint().is_none());
     }
 
     #[test]

@@ -120,6 +120,9 @@ impl Output {
         }
         // Server-provided detail is untrusted text.
         write_err(&format!("{} {}\n", paint(self.color_err, Style::Red, "error:"), display(&err.to_string())));
+        if let Some(context) = err.context() {
+            write_err(&format!("{context}\n"));
+        }
         if let Some(hint) = err.hint() {
             write_err(&format!("{}\n", paint(self.color_err, Style::Dim, &format!("hint: {hint}"))));
         }
@@ -155,13 +158,39 @@ impl Output {
         self.line(&format!(
             "{} {what} {} in {}/{} is waiting for approval",
             paint(self.color_out, Style::Yellow, "held"),
-            display(&a.resource.key),
+            display(&a.resource.subject()),
             display(&a.resource.project_name),
             display(&a.resource.environment_name),
         ));
+        if let Some(detail) = &a.resource.detail {
+            self.line(&format!("detail       {}", display(detail)));
+        }
         self.line(&format!("approval id  {}", display(&a.id)));
         self.line(&format!("expires      {}", short_time(&a.expires_at)));
-        self.note("Nothing was changed yet. A workspace owner or admin must approve it in the dashboard.");
+        if a.needs_retry() {
+            self.note(&format!(
+                "Nothing ran yet. After a workspace owner or admin approves it in the dashboard, run the same \
+                 command again with --approval {id} within 1 hour (`{bin} approvals wait {id}` waits for the decision).",
+                id = display(&a.id),
+                bin = crate::brand::BIN_NAME
+            ));
+        } else {
+            self.note("Nothing was changed yet. A workspace owner or admin must approve it in the dashboard.");
+        }
+    }
+
+    /// Whether stdout is a terminal (`db query` picks its default format by it).
+    pub fn stdout_is_tty(&self) -> bool {
+        self.stdout_tty
+    }
+
+    pub fn color_out(&self) -> bool {
+        self.color_out
+    }
+
+    /// Writes text on stdout as is (already formatted and made safe by the caller).
+    pub fn raw(&self, text: &str) {
+        write_out(text);
     }
 }
 
@@ -197,6 +226,31 @@ pub fn render_table(headers: &[&str], rows: &[Vec<String>], color: bool) -> Stri
     out
 }
 
+/// `1536` -> `1.5 KiB`.
+pub fn format_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 6] = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
+    if bytes < 1024 {
+        return format!("{bytes} B");
+    }
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    format!("{value:.1} {}", UNITS[unit])
+}
+
+/// Dims text when colors are on (e.g. `NULL` in query tables).
+pub fn dim(enabled: bool, text: &str) -> String {
+    paint(enabled, Style::Dim, text)
+}
+
+/// Bold text when colors are on (table headers).
+pub fn bold(enabled: bool, text: &str) -> String {
+    paint(enabled, Style::Bold, text)
+}
+
 /// `2026-12-11T09:28:59.123Z` -> `2026-12-11 09:28:59` (UTC).
 pub fn short_time(ts: &str) -> String {
     match (ts.get(..10), ts.get(10..11), ts.get(11..19)) {
@@ -229,6 +283,15 @@ mod tests {
     fn color_only_when_enabled() {
         assert_eq!(render_table(&["a"], &[], false), "A");
         assert_eq!(render_table(&["a"], &[], true), "\u{1b}[1mA\u{1b}[0m");
+    }
+
+    #[test]
+    fn byte_formatting() {
+        assert_eq!(format_bytes(0), "0 B");
+        assert_eq!(format_bytes(1023), "1023 B");
+        assert_eq!(format_bytes(1536), "1.5 KiB");
+        assert_eq!(format_bytes(1_073_741_824), "1.0 GiB");
+        assert_eq!(format_bytes(u64::MAX), "16384.0 PiB");
     }
 
     #[test]

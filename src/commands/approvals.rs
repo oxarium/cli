@@ -1,11 +1,15 @@
-//! `approvals list|get`. Approving and rejecting are human-only (dashboard).
+//! `approvals list|get|wait`. Approving and rejecting are human-only (dashboard).
+
+use std::time::{Duration, Instant};
 
 use super::{Ctx, page_request};
 use crate::api::collect_pages;
 use crate::api::models::Approval;
+use crate::brand;
 use crate::cli::ApprovalsCmd;
-use crate::error::{Exit, Result};
+use crate::error::{Error, Exit, Result};
 use crate::output::short_time;
+use crate::sanitize::display;
 
 pub fn run(ctx: &Ctx, cmd: ApprovalsCmd) -> Result<Exit> {
     let session = ctx.session()?;
@@ -26,14 +30,14 @@ pub fn run(ctx: &Ctx, cmd: ApprovalsCmd) -> Result<Exit> {
                             a.id.clone(),
                             a.status.clone(),
                             a.action.clone(),
-                            a.resource.key.clone(),
+                            a.resource.subject(),
                             format!("{}/{}", a.resource.project_name, a.resource.environment_name),
                             a.requested_by.as_ref().map(|r| r.label()).unwrap_or_default(),
                             short_time(&a.requested_at),
                         ]
                     })
                     .collect();
-                ctx.out.table(&["id", "status", "action", "key", "target", "requested by", "requested"], &rows);
+                ctx.out.table(&["id", "status", "action", "subject", "target", "requested by", "requested"], &rows);
             });
             ctx.more_hint(approvals.value.next_cursor.as_deref());
         }
@@ -41,19 +45,105 @@ pub fn run(ctx: &Ctx, cmd: ApprovalsCmd) -> Result<Exit> {
             let approval = client.approval(&id)?;
             ctx.show(&approval, |a| ctx.out.fields(&approval_fields(a)));
         }
+        ApprovalsCmd::Wait { id, timeout, interval } => return wait(ctx, client, &id, timeout, interval),
     }
     Ok(Exit::Ok)
 }
 
+/// Polls `GET /v1/approvals/{id}` until it is decided or `timeout` passes.
+/// Exit 0 approved, 11 rejected, 12 expired, 10 still pending. Network
+/// errors while polling are retried (reads only); API errors end the wait.
+fn wait(ctx: &Ctx, client: &crate::api::Client, id: &str, timeout: Duration, interval: Duration) -> Result<Exit> {
+    let interval = interval.max(Duration::from_millis(50));
+    let start = Instant::now();
+    let mut announced = false;
+    loop {
+        let approval = match client.approval(id) {
+            Ok(a) => a,
+            Err(err @ Error::Api(_)) => return Err(err),
+            Err(err) if start.elapsed() + interval < timeout => {
+                ctx.out.warn(&format!("checking the approval failed ({}); trying again", display(&err.to_string())));
+                std::thread::sleep(interval);
+                continue;
+            }
+            Err(err) => return Err(err),
+        };
+        let a = &approval.value;
+        let exit = match a.status.as_str() {
+            "approved" => Exit::Ok,
+            "rejected" => Exit::Rejected,
+            "expired" => Exit::Expired,
+            _ => Exit::HeldForApproval,
+        };
+        if exit != Exit::HeldForApproval || start.elapsed() + interval > timeout {
+            if ctx.out.is_json() {
+                ctx.out.json_value(&approval.raw);
+            } else {
+                report(ctx, a, exit, timeout);
+            }
+            return Ok(exit);
+        }
+        if !announced && !ctx.out.is_json() {
+            ctx.out.note(&format!(
+                "Waiting for a workspace owner or admin to decide approval {} ({} {}); up to {}.",
+                display(&a.id),
+                display(&a.action),
+                display(&a.resource.subject()),
+                crate::timeutil::format_duration(timeout)
+            ));
+            announced = true;
+        }
+        std::thread::sleep(interval);
+    }
+}
+
+fn report(ctx: &Ctx, a: &Approval, exit: Exit, timeout: Duration) {
+    let what = format!("{} {}", display(&a.action), display(&a.resource.subject()));
+    let by = a.decided_by.as_ref().map(|b| format!(" by {}", display(&b.label()))).unwrap_or_default();
+    let note = a.note.as_deref().map(|n| format!(": {}", display(n))).unwrap_or_default();
+    match exit {
+        Exit::Ok if a.needs_retry() => {
+            ctx.out.success(&format!("Approved{by}: {what}"));
+            ctx.out.note(&format!(
+                "Run the same command again with --approval {} within 1 hour; it can be used once.",
+                display(&a.id)
+            ));
+        }
+        Exit::Ok => ctx.out.success(&format!("Approved{by} and applied: {what}")),
+        Exit::Rejected => ctx.out.warn(&format!("rejected{by}{note}: {what}; nothing was changed")),
+        Exit::Expired => ctx.out.warn(&format!(
+            "approval {} expired without a decision: {what}; nothing was changed. Run the command again to ask again",
+            display(&a.id)
+        )),
+        _ => ctx.out.warn(&format!(
+            "approval {} is still pending after {}; `{} approvals wait {}` waits again",
+            display(&a.id),
+            crate::timeutil::format_duration(timeout),
+            brand::BIN_NAME,
+            display(&a.id)
+        )),
+    }
+}
+
 fn approval_fields(a: &Approval) -> Vec<(&'static str, String)> {
-    let mut fields = vec![
-        ("Id", a.id.clone()),
-        ("Status", a.status.clone()),
-        ("Action", a.action.clone()),
-        ("Key", a.resource.key.clone()),
-        ("Project", a.resource.project_name.clone()),
-        ("Environment", a.resource.environment_name.clone()),
-    ];
+    let mut fields = vec![("Id", a.id.clone()), ("Status", a.status.clone()), ("Action", a.action.clone())];
+    if let Some(key) = &a.resource.key {
+        fields.push(("Key", key.clone()));
+    }
+    if let Some(r) = &a.resource.database_ref {
+        fields.push(("Database", r.clone()));
+    }
+    if let Some(detail) = &a.resource.detail {
+        fields.push(("Detail", detail.clone()));
+    }
+    fields.push(("Project", a.resource.project_name.clone()));
+    fields.push((
+        "Environment",
+        match &a.resource.environment_kind {
+            Some(kind) if !kind.is_empty() => format!("{} ({kind})", a.resource.environment_name),
+            _ => a.resource.environment_name.clone(),
+        },
+    ));
     if let Some(replaces) = a.resource.replaces_existing {
         fields.push(("Replaces", if replaces { "an existing value".into() } else { "nothing (new key)".into() }));
     }

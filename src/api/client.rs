@@ -10,7 +10,6 @@
 //!   not free of side effects.
 
 use std::fmt;
-use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
@@ -87,6 +86,19 @@ impl Method {
 pub struct Response {
     pub status: u16,
     pub body: Option<Value>,
+    /// The body exactly as received (`db query --json` prints it unchanged).
+    pub bytes: Vec<u8>,
+}
+
+/// Per-request additions to [`Client::send_with`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RequestOptions<'a> {
+    /// `X-Change-Reason`.
+    pub reason: Option<&'a str>,
+    /// `X-Approval-Id`: the retry of a request a human approved (a UUID).
+    pub approval_id: Option<&'a str>,
+    /// Replaces the 30 s request timeout (long-running SQL statements).
+    pub timeout: Option<Duration>,
 }
 
 #[derive(Clone)]
@@ -112,7 +124,7 @@ impl Client {
         let tls = ureq::tls::TlsConfig::builder()
             .provider(ureq::tls::TlsProvider::Rustls)
             .root_certs(ureq::tls::RootCerts::WebPki)
-            .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+            .unversioned_rustls_crypto_provider(crate::tls::crypto_provider())
             .build();
         let config = ureq::Agent::config_builder()
             .http_status_as_error(false)
@@ -125,6 +137,16 @@ impl Client {
         Ok(Self { agent: config.into(), base, token, authorization })
     }
 
+    /// The API base URL.
+    pub fn base(&self) -> &ApiUrl {
+        &self.base
+    }
+
+    /// `Bearer <token>`, marked sensitive, for the tunnel's WebSocket upgrade.
+    pub fn authorization(&self) -> &HeaderValue {
+        &self.authorization
+    }
+
     /// Sends a request; `path_and_query` starts with `/v1/`. Non-2xx answers
     /// become [`Error::Api`].
     pub fn send(
@@ -134,18 +156,37 @@ impl Client {
         body: Option<&Value>,
         reason: Option<&str>,
     ) -> Result<Response> {
+        self.send_with(method, path_and_query, body, &RequestOptions { reason, ..RequestOptions::default() })
+    }
+
+    /// [`Self::send`] with an approval id and a timeout of its own.
+    pub fn send_with(
+        &self,
+        method: Method,
+        path_and_query: &str,
+        body: Option<&Value>,
+        options: &RequestOptions<'_>,
+    ) -> Result<Response> {
         let url = format!("{}{path_and_query}", self.base);
         let body = body
             .map(serde_json::to_vec)
             .transpose()
             .map_err(|e| Error::usage(format!("cannot encode the request body: {e}")))?;
-        let reason = normalize_reason(reason)?
+        let reason = normalize_reason(options.reason)?
             .map(|r| HeaderValue::from_bytes(r.as_bytes()))
             .transpose()
             .map_err(|_| Error::usage("the reason contains characters that are not allowed in an HTTP header"))?;
+        let approval = match options.approval_id {
+            Some(id) if super::url::is_uuid(id) => {
+                Some(HeaderValue::from_str(id).map_err(|_| Error::usage("invalid approval id"))?)
+            }
+            Some(id) => return Err(Error::usage(format!("invalid approval id {id:?}: expected a UUID"))),
+            None => None,
+        };
+        let extra = Extra { reason: reason.as_ref(), approval: approval.as_ref(), timeout: options.timeout };
         let mut attempt = 0;
         loop {
-            let outcome = self.send_once(method, &url, body.as_deref(), reason.as_ref());
+            let outcome = self.send_once(method, &url, body.as_deref(), &extra);
             if attempt < MAX_RETRIES && method.is_retryable() {
                 let wait = match &outcome {
                     Ok(raw) if raw.status == 429 || raw.status == 503 => retry_delay(raw.retry_after, attempt),
@@ -167,26 +208,47 @@ impl Client {
         method: Method,
         url: &str,
         body: Option<&[u8]>,
-        reason: Option<&HeaderValue>,
+        extra: &Extra<'_>,
     ) -> Result<RawResponse, ureq::Error> {
         let mut builder = http::Request::builder()
             .method(method.as_http())
             .uri(url)
             .header(http::header::AUTHORIZATION, self.authorization.clone())
             .header(http::header::ACCEPT, "application/json");
-        if let Some(reason) = reason {
+        if let Some(reason) = extra.reason {
             // Sent as UTF-8 bytes, as the contract allows; control characters were removed.
             builder = builder.header("x-change-reason", reason.clone());
+        }
+        if let Some(approval) = extra.approval {
+            builder = builder.header("x-approval-id", approval.clone());
         }
         let response = match body {
             Some(bytes) => {
                 let request = builder.header(http::header::CONTENT_TYPE, "application/json").body(bytes)?;
-                self.agent.run(request)?
+                self.agent.run(self.with_timeout(request, extra.timeout))?
             }
-            None => self.agent.run(builder.body(())?)?,
+            None => self.agent.run(self.with_timeout(builder.body(())?, extra.timeout))?,
         };
         RawResponse::read(response)
     }
+
+    fn with_timeout<B: ureq::AsSendBody>(
+        &self,
+        request: http::Request<B>,
+        timeout: Option<Duration>,
+    ) -> http::Request<B> {
+        match timeout {
+            Some(t) => self.agent.configure_request(request).timeout_global(Some(t)).build(),
+            None => request,
+        }
+    }
+}
+
+/// Headers and settings added to one request (validated once, reused on retries).
+struct Extra<'a> {
+    reason: Option<&'a HeaderValue>,
+    approval: Option<&'a HeaderValue>,
+    timeout: Option<Duration>,
 }
 
 /// A response with its body read, before status handling.
@@ -219,7 +281,7 @@ fn into_response(raw: RawResponse) -> Result<Response> {
         }
     };
     match raw.status {
-        200..=299 => Ok(Response { status: raw.status, body }),
+        200..=299 => Ok(Response { status: raw.status, body, bytes: raw.body }),
         300..=399 => Err(Error::invalid_response(format!(
             "unexpected redirect ({}) to {}; check the API URL (redirects are not followed)",
             raw.status,

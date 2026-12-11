@@ -3,6 +3,7 @@
 `oxa` operates Oxarium from a terminal, a script or an AI agent. It talks to the same
 public API as the dashboard (see `../contract/openapi.yaml`) with an API token, and
 `oxa mcp` exposes the same operations to Claude Code, Cursor and other MCP clients.
+Managed Postgres databases (`oxa db`, iteration 3) follow `../contract/database.md`.
 
 The binary name, environment variable prefix and config
 directory are defined once in `src/brand.rs` (and the `[[bin]]` name in `Cargo.toml`).
@@ -77,8 +78,10 @@ oxa vars set KEY --env NAME --value V                 # works, but lands in shel
 oxa vars import .env --env NAME                       # "-" reads stdin
 oxa vars unset KEY --env NAME [--yes]
 oxa approvals list [--status pending|approved|rejected|expired] | get ID
+oxa approvals wait ID [--timeout 10m] [--interval 3s]   # exit 0 approved, 11 rejected, 12 expired
 oxa audit list [--action PREFIX] [--actor-type account|token|system] [--project P] [--limit N | --all]
 oxa members list                                      # tokens need the members:read scope
+oxa db ...                                            # managed Postgres, see "Databases" below
 ```
 
 Values are never echoed, logged or printed; `vars set` reads stdin with one trailing newline
@@ -123,6 +126,24 @@ $ echo $?
 
 Times are shown in UTC as returned by the API.
 
+`oxa approvals wait ID` polls the request until someone decides and exits **0** (approved),
+**11** (rejected) or **12** (expired); still pending after `--timeout` (default 10 minutes) it
+exits **10**. With `--json` it prints the final approval. Network errors while polling are
+retried; API errors end the wait. In a script:
+
+```sh
+id=$(oxa --json db query "$SQL" --write --env production | jq -r .id)   # exit 10: held
+oxa approvals wait "$id" && oxa db query "$SQL" --write --env production --approval "$id"
+```
+
+A few database requests do not run on approval but must be sent again: a production query with
+`--write` and a temporary login (`db sessions create`, `db tunnel`) for the `app` or
+`migration` role. The approval exists so that a human sees the statement or role first; the
+result (rows, a password) is meant for the requester. After approval, run the same command with
+`--approval ID` within 1 hour; the id is sent as `X-Approval-Id` and can be used once. Every
+other held change (variables, `db create`, `restore`, `rotate`, `backup`, extensions) is applied
+by the approval itself.
+
 ### Output
 
 Human-readable tables by default. With `--json`, stdout is exactly the API's JSON (lists
@@ -145,7 +166,9 @@ Lists return one page (up to 100 items) by default; `--limit N` and `--all` foll
 | 4 | Not found (404) |
 | 5 | Conflict or validation failed (400/409/413/415/422) |
 | 6 | Rate limited (429, after retries) |
-| 10 | Held for approval (202): the change is not applied yet |
+| 10 | Held for approval (202): the change is not applied yet; `approvals wait`: still pending |
+| 11 | `approvals wait`: rejected |
+| 12 | `approvals wait`: expired without a decision |
 
 ### Network behaviour
 
@@ -155,7 +178,110 @@ followed. Only GET requests are retried (up to 3 times, exponential backoff with
 connection failures, 429 and 503, honouring `Retry-After` up to 20 s. Writes are never retried
 (a retried production write would create a second approval) until the API supports
 `Idempotency-Key`.
-`User-Agent: oxa-cli/<version>`.
+`User-Agent: oxa-cli/<version>`. `db query` waits for the statement timeout plus 25 s instead of
+30 s. `db tunnel` opens WebSockets with the same TLS settings (and ALPN `http/1.1`).
+
+## Databases
+
+Every environment can have one managed Postgres database (`../contract/database.md`).
+`oxa db` acts on the database of the selected environment (`--env` or the link), or on the
+workspace's shared Workspace DB with `--workspace-db`.
+
+```sh
+oxa db list                                  # the project's databases: ref, status, size of quota, connections
+oxa db info --env production                 # status, size, connections, host, users, variables, backup window
+oxa db create --env preview-1                # writes DATABASE_URL and DATABASE_MIGRATION_URL into the environment
+oxa db backups | backup                      # list backups and the restore window; take one now
+oxa db restore --time 10m | --time 2026-12-11T09:00:00Z | --backup NAME [--confirm REF]
+oxa db rotate --role app|migration [--yes]   # new password; the managed variable is updated
+oxa db extensions [list | add NAME | remove NAME]   # vector, pg_stat_statements, pgcrypto, citext, pg_trgm
+oxa db schema [TABLE | SCHEMA.TABLE]         # tables, or the columns of one table
+oxa db query "SQL" | --file q.sql | < q.sql  [--write] [--max-rows N] [--timeout 30s] [--format F]
+oxa db sessions [list | create --role R --ttl 2h | revoke ID]
+oxa db tunnel [--role readonly|app|migration] [--port 54329] [--ttl 1h] [--keep]
+oxa db workspace info                        # the Workspace DB and each project's grants (read-only)
+```
+
+`restore` replaces the whole database; it asks you to type the database ref (`k3x9p2m7q4r8tz`),
+or takes `--confirm REF` without a terminal. A relative time means "that long ago"; future times
+are refused before anything is sent. A database with `daily` backups restores only to a backup
+(`--backup`); asking for a time is refused with its restore window and latest backups, and a time
+outside a `pitr` window (`422 restore_target_out_of_range`) prints the window too.
+`extensions remove` fails with `409 extension_in_use` while columns or indexes depend on the
+extension (not retried). `rotate` asks for confirmation (`--yes` without a terminal).
+On production every change made with a token is held for approval (exit 10).
+
+### Managed variables
+
+`DATABASE_URL` (role `app`) and `DATABASE_MIGRATION_URL` (role `migration`) are written by the
+platform. `oxa vars list` marks them `database` in the `managed` column; `vars set` and
+`vars unset` on them fail with `409 variable_managed` (exit 5, not retried) and point to
+`oxa db rotate`. `vars import` refuses a file containing a managed key before it sends anything.
+
+### SQL console
+
+`oxa db query` runs one statement, **read-only by default** (a read-only transaction).
+`--write` runs it as the migration role; on production that waits for approval (see above).
+Limits: `--max-rows` 1-5000 (API default 500), `--timeout` 100ms-60s (default 10s), 102 400
+characters of SQL, 4 MiB of results (`truncated` and a warning beyond).
+
+| `--format` | Output |
+| --- | --- |
+| `table` | Default on a terminal. Aligned; control and bidi characters escaped; `NULL` marked; long values shortened to 80 columns |
+| `tsv` | Default when stdout is not a terminal. Header row, tab-separated, PostgreSQL text escapes (`\t`, `\n`, `\\`), NULL is `\N` |
+| `csv` | RFC 4180 with a header row, like `psql --csv`: NULL is an empty field, an empty string is `""`. Values starting with `=`, `+`, `-`, `@`, tab or CR (except plain numbers) get a leading `'` so spreadsheets do not run them as formulas; `--csv-raw` turns that off |
+| `json` | The API's response byte for byte (`--json` implies it) |
+
+csv and tsv are exact when redirected; on a terminal, control characters are escaped there too.
+The row count, command tag and duration go to stderr. An SQL error shows SQLSTATE and, like
+psql, the line with a caret:
+
+```console
+$ oxa db query "select nme from users"
+error: column "nme" does not exist (422 query_failed, SQLSTATE 42703)
+LINE 1: select nme from users
+               ^
+```
+
+### Tunnel: psql and GUI tools
+
+`oxa db tunnel` gives local tools a port that reaches the database through the API (WebSocket
+over TLS; the database is never exposed directly):
+
+```console
+$ oxa db tunnel --env production
+postgres://s_7hq2m4xk.k3x9p2m7q4r8tz:...@127.0.0.1:54329/main?sslmode=disable
+Tunnel to k3x9p2m7q4r8tz (shop/production) as readonly, through https://oxarium.example.com. The login expires in 1h ...
+```
+
+- It creates a temporary login (`readonly` by default; `app` and `migration` on production need
+  approval and `--approval ID`), listens on **127.0.0.1 only**, and prints the connection URL
+  once on stdout (`--json`: an object with host, port, user and password). `--port 0` picks a
+  free port.
+- The tunnel runs in the foreground: start it in one terminal and connect from another with
+  `psql 'postgres://...'` (quote the URL).
+- GUI tools (DBeaver, TablePlus, pgAdmin, DataGrip): host `127.0.0.1`, port `54329`, database
+  `main`, the user and password from the URL, **SSL off** (`sslmode=disable`; the local hop is
+  loopback and the tunnel itself is TLS).
+- Each client connection opens its own WebSocket (`oxarium-tunnel.v1`); the API allows 4 per
+  account. A connection idle for 30 minutes is closed (`--idle-timeout`). If the database is
+  restoring or starting (close code 1013) or the upstream fails (1011), that connection closes
+  and the tunnel keeps listening.
+- Ctrl-C (or SIGTERM/SIGHUP) stops it and **revokes the login** (exit 0); `--keep` leaves the
+  login until it expires. When the login expires (`--ttl`, 1m-8h) or the API ends the tunnel by
+  policy (1008), it stops with exit 3; a refused token (401/403) also exits 3.
+- Not supported in relay mode (`../contract/database.md`): `LISTEN`/`NOTIFY`, session advisory
+  locks, prepared statements that outlive a transaction.
+
+### Workspace DB
+
+`oxa db workspace info` shows the shared Workspace DB and which tables each project may read or
+write. It counts as production and every change to it is human-only (dashboard; tokens get
+`403` and no approval is created). With a token, `--workspace-db` reads it like an
+environment's database: `info`, `schema`, `backups`, `extensions`, read-only `query`,
+`sessions` with the `readonly` role and `tunnel`. Write commands with `--workspace-db` are
+refused before anything is sent. (`--workspace` keeps its meaning, the workspace selector, so
+`oxa db --workspace acme --workspace-db tunnel` opens a tunnel to acme's Workspace DB.)
 
 ## MCP server
 
@@ -219,6 +345,12 @@ Empty variables fall back to `oxa login`'s stored credentials.
 | `envvar_delete` | Delete a variable | destructive |
 | `approvals_list` | Approval requests | read-only |
 | `audit_list` | Audit events (filters: action prefix, actor type, project) | read-only |
+| `db_list` | A project's databases | read-only |
+| `db_info` | One environment's database: status, size, connections, backup window | read-only |
+| `db_schema` | Schemas, tables and columns | read-only |
+| `db_backups` | Backups and the restore window | read-only |
+| `db_query` | One SQL statement; read-only unless `write: true`; `approval_id` for the retry | destructive |
+| `db_restore` | Restore in place to a time or backup; needs `confirm_ref` (the database ref) | destructive |
 
 Every mutating tool takes an optional `reason`. `project` and `environment` accept an id,
 slug or name and default to the link. Results are structured JSON; errors come back as tool
@@ -227,12 +359,20 @@ returns `{"status": "held_for_approval", "applied": false, "approval_id": ..., "
 so the agent can tell its user what to approve. Variable values and the token are never part
 of any result.
 
+`db_query` returns at most 100 rows by default (`max_rows` up to 1000), values longer than 2000
+characters shortened (`values_shortened`) and at most 256 KiB of rows (`truncated: true`). A
+production write comes back `held_for_approval`; after approval the agent calls it again with
+`approval_id`. Its annotations say destructive because MCP annotations are per tool, not per
+call; the default (`write: false`) is read-only. An SQL error carries `sqlstate`, `position` and
+a `caret` line. There is deliberately no tool for temporary logins or tunnels, and no tool returns
+a database password (see SECURITY.md).
+
 ## Development
 
 ```sh
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
-cargo test                        # unit tests and offline integration tests (mock HTTP server)
+cargo test                        # unit tests and offline integration tests (scripted HTTP/WebSocket server)
 scripts/e2e.sh                    # end-to-end against a real backend (Docker, see below)
 cargo audit && cargo deny check
 ```
@@ -246,8 +386,14 @@ removes the stack afterwards (`KEEP_STACK=1` keeps it; `NO_BUILD=1` reuses the l
 
 Layout: `src/api/` (HTTP client, models, endpoints), `src/config/` (credentials and link
 files), `src/context.rs` (resolving workspace/project/environment selectors),
-`src/commands/` (one module per command group), `src/output.rs` (tables, JSON, errors),
-`src/mcp/` (MCP server; reuses the API client and resolver).
+`src/commands/` (one module per command group; `db/render.rs` formats query results,
+`db/tunnel.rs` is the tunnel), `src/output.rs` (tables, JSON, errors), `src/tls.rs` (TLS
+settings shared by HTTP and WebSocket), `src/timeutil.rs` (durations and RFC 3339 without a
+date crate), `src/mcp/` (MCP server; reuses the API client and resolver).
+
+Tests: `tests/cli_offline.rs` and `tests/cli_db.rs` run the binary against a scripted HTTP
+server; `tests/tunnel.rs` adds a scripted WebSocket endpoint; `tests/e2e.rs` skips its database
+scenarios unless `/v1/meta` lists the `databases` feature.
 
 See [SECURITY.md](SECURITY.md) for token handling, file permissions, the MCP server's
 capabilities and the dependency advisory review.

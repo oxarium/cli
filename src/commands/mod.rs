@@ -4,6 +4,7 @@
 mod approvals;
 mod audit;
 mod auth;
+pub mod db;
 mod envs;
 mod link;
 mod members;
@@ -87,6 +88,7 @@ pub fn run(cli: Cli, out: Output) -> Result<Exit> {
         Command::Approvals(cmd) => approvals::run(&ctx, cmd),
         Command::Audit(cmd) => audit::run(&ctx, cmd),
         Command::Members(cmd) => members::run(&ctx, cmd),
+        Command::Db(args) => db::run(&ctx, args),
         Command::Mcp(args) => mcp::run(&ctx, &args),
     }
 }

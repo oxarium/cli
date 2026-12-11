@@ -18,6 +18,8 @@ mod mcp;
 mod output;
 mod prompt;
 mod sanitize;
+mod timeutil;
+mod tls;
 
 use std::process::ExitCode;
 

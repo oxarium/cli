@@ -2,6 +2,11 @@
 //!
 //! Values are write-only: they are read from stdin, a hidden prompt, a file or
 //! a `.env` file, sent once, and never printed, logged or kept.
+//!
+//! Managed variables (`DATABASE_URL`, `DATABASE_MIGRATION_URL` of a managed
+//! database) are listed but read-only: the API answers 409 `variable_managed`
+//! to a write, which is shown with a hint and never retried. `import` checks
+//! for managed keys before it sends anything.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -49,10 +54,17 @@ pub fn run(ctx: &Ctx, cmd: VarsCmd) -> Result<Exit> {
                     .iter()
                     .map(|v| {
                         let by = v.updated_by.as_ref().map(|a| a.label()).unwrap_or_default();
-                        vec![v.key.clone(), short_time(&v.updated_at), by]
+                        let managed = if v.managed { "database" } else { "" };
+                        vec![v.key.clone(), managed.to_owned(), short_time(&v.updated_at), by]
                     })
                     .collect();
-                ctx.out.table(&["key", "updated", "updated by"], &rows);
+                ctx.out.table(&["key", "managed", "updated", "updated by"], &rows);
+                if list.data.iter().any(|v| v.managed) {
+                    ctx.out.note(&format!(
+                        "Managed variables are written by the platform; `{} db rotate` changes their password.",
+                        crate::brand::BIN_NAME
+                    ));
+                }
             });
             Ok(Exit::Ok)
         }
@@ -93,6 +105,24 @@ pub fn run(ctx: &Ctx, cmd: VarsCmd) -> Result<Exit> {
         }
         VarsCmd::Import { .. } => {
             let entries = import.unwrap_or_default();
+            // A managed key would fail halfway through; refuse before any change.
+            let managed: Vec<String> = client
+                .variables(&env.id)?
+                .value
+                .data
+                .into_iter()
+                .filter(|v| v.managed && entries.iter().any(|(k, _)| *k == v.key))
+                .map(|v| v.key)
+                .collect();
+            if !managed.is_empty() {
+                return Err(Error::invalid(format!(
+                    "{} {} managed by the platform in {target} and cannot be set; remove {} from the file. \
+                     Nothing was imported.",
+                    managed.join(", "),
+                    if managed.len() == 1 { "is" } else { "are" },
+                    if managed.len() == 1 { "it" } else { "them" },
+                )));
+            }
             import_entries(ctx, client, &env.id, &target, entries)
         }
     }

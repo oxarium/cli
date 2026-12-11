@@ -1,17 +1,18 @@
-//! Client for the control plane API (`contract/openapi.yaml`, iteration 1).
+//! Client for the control plane API (`contract/openapi.yaml`, iterations 1–3).
 //!
 //! One method per endpoint a token may call. Each returns the typed value and
 //! the raw JSON (`--json` prints the latter unchanged). Changes that the API
 //! may hold for approval return [`Change`].
 
 mod client;
+pub mod databases;
 pub mod models;
 pub mod url;
 
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-pub use client::{Client, Method, Response, Secret};
+pub use client::{Client, Method, RequestOptions, Response, Secret};
 use models::{Approval, AuditEvent, Environment, List, Member, Page, Project, TokenInfo, Variable, Workspace};
 use url::{id_segment, query_string};
 
@@ -74,7 +75,7 @@ impl Client {
         body: Option<&Value>,
         reason: Option<&str>,
     ) -> Result<Change<Option<Json<T>>>> {
-        let Response { status, body } = self.send(method, path, body, reason)?;
+        let Response { status, body, .. } = self.send(method, path, body, reason)?;
         match (status, body) {
             (202, Some(raw)) => Ok(Change::Held(Box::new(Json::parse(raw)?))),
             (202, None) => Err(Error::invalid_response("202 without an approval")),
