@@ -1,0 +1,371 @@
+//! Blocking HTTP client for the control plane API.
+//!
+//! - rustls (aws-lc-rs, post-quantum hybrid key exchange preferred) with Mozilla's
+//!   roots; plain HTTP only to loopback (see `url.rs`).
+//! - Timeouts: 10 s to connect, 30 s per request.
+//! - Redirects are never followed, so the bearer token cannot leak to another host.
+//! - Retries with exponential backoff only for safe methods (GET), on 429/503
+//!   (honouring `Retry-After`) and on connection failures. PUT and DELETE are not
+//!   retried: on production they create approval requests, so repeating them is
+//!   not free of side effects.
+
+use std::fmt;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use serde_json::Value;
+use ureq::http::{self, HeaderValue};
+
+use super::url::ApiUrl;
+use crate::brand;
+use crate::error::{ClientCode, Error, Result};
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_BODY_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_RETRIES: u32 = 3;
+const BASE_BACKOFF: Duration = Duration::from_millis(300);
+/// A `Retry-After` longer than this is not waited for; the 429/503 is returned.
+const MAX_RETRY_AFTER_SECS: u64 = 20;
+/// The contract's limit for `X-Change-Reason`.
+pub const MAX_REASON_CHARS: usize = 500;
+
+/// A secret string whose `Debug` output is redacted.
+#[derive(Clone)]
+pub struct Secret(String);
+
+impl Secret {
+    pub fn new(value: String) -> Self {
+        Self(value)
+    }
+
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+
+    /// The identifying prefix the dashboard shows, e.g. `plt_3fK9`.
+    pub fn display_prefix(&self) -> String {
+        let shown: String = self.0.chars().take(brand::TOKEN_PREFIX.len() + 4).collect();
+        format!("{shown}…")
+    }
+}
+
+impl fmt::Debug for Secret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Secret([redacted])")
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Method {
+    Get,
+    Post,
+    Put,
+    Patch,
+    Delete,
+}
+
+impl Method {
+    fn as_http(self) -> http::Method {
+        match self {
+            Self::Get => http::Method::GET,
+            Self::Post => http::Method::POST,
+            Self::Put => http::Method::PUT,
+            Self::Patch => http::Method::PATCH,
+            Self::Delete => http::Method::DELETE,
+        }
+    }
+
+    /// Safe methods may be retried automatically.
+    pub fn is_retryable(self) -> bool {
+        self == Self::Get
+    }
+}
+
+/// A successful (2xx) response.
+#[derive(Debug)]
+pub struct Response {
+    pub status: u16,
+    pub body: Option<Value>,
+}
+
+#[derive(Clone)]
+pub struct Client {
+    agent: ureq::Agent,
+    base: ApiUrl,
+    token: Secret,
+    /// `Bearer <token>`, marked sensitive.
+    authorization: HeaderValue,
+}
+
+impl fmt::Debug for Client {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Client").field("base", &self.base).field("token", &self.token).finish_non_exhaustive()
+    }
+}
+
+impl Client {
+    pub fn new(base: ApiUrl, token: Secret) -> Result<Self> {
+        let mut authorization = HeaderValue::try_from(format!("Bearer {}", token.expose()))
+            .map_err(|_| Error::config("the API token contains characters that are not allowed in an HTTP header"))?;
+        authorization.set_sensitive(true);
+        let tls = ureq::tls::TlsConfig::builder()
+            .provider(ureq::tls::TlsProvider::Rustls)
+            .root_certs(ureq::tls::RootCerts::WebPki)
+            .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+            .build();
+        let config = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .max_redirects(0)
+            .user_agent(brand::user_agent())
+            .timeout_connect(Some(CONNECT_TIMEOUT))
+            .timeout_global(Some(REQUEST_TIMEOUT))
+            .tls_config(tls)
+            .build();
+        Ok(Self { agent: config.into(), base, token, authorization })
+    }
+
+    /// Sends a request; `path_and_query` starts with `/v1/`. Non-2xx answers
+    /// become [`Error::Api`].
+    pub fn send(
+        &self,
+        method: Method,
+        path_and_query: &str,
+        body: Option<&Value>,
+        reason: Option<&str>,
+    ) -> Result<Response> {
+        let url = format!("{}{path_and_query}", self.base);
+        let body = body
+            .map(serde_json::to_vec)
+            .transpose()
+            .map_err(|e| Error::usage(format!("cannot encode the request body: {e}")))?;
+        let reason = normalize_reason(reason)?
+            .map(|r| HeaderValue::from_bytes(r.as_bytes()))
+            .transpose()
+            .map_err(|_| Error::usage("the reason contains characters that are not allowed in an HTTP header"))?;
+        let mut attempt = 0;
+        loop {
+            let outcome = self.send_once(method, &url, body.as_deref(), reason.as_ref());
+            if attempt < MAX_RETRIES && method.is_retryable() {
+                let wait = match &outcome {
+                    Ok(raw) if raw.status == 429 || raw.status == 503 => retry_delay(raw.retry_after, attempt),
+                    Err(err) if is_transient(err) => Some(backoff(attempt)),
+                    _ => None,
+                };
+                if let Some(wait) = wait {
+                    std::thread::sleep(wait);
+                    attempt += 1;
+                    continue;
+                }
+            }
+            return outcome.map_err(|e| map_transport_error(&e, &url)).and_then(into_response);
+        }
+    }
+
+    fn send_once(
+        &self,
+        method: Method,
+        url: &str,
+        body: Option<&[u8]>,
+        reason: Option<&HeaderValue>,
+    ) -> Result<RawResponse, ureq::Error> {
+        let mut builder = http::Request::builder()
+            .method(method.as_http())
+            .uri(url)
+            .header(http::header::AUTHORIZATION, self.authorization.clone())
+            .header(http::header::ACCEPT, "application/json");
+        if let Some(reason) = reason {
+            // Sent as UTF-8 bytes, as the contract allows; control characters were removed.
+            builder = builder.header("x-change-reason", reason.clone());
+        }
+        let response = match body {
+            Some(bytes) => {
+                let request = builder.header(http::header::CONTENT_TYPE, "application/json").body(bytes)?;
+                self.agent.run(request)?
+            }
+            None => self.agent.run(builder.body(())?)?,
+        };
+        RawResponse::read(response)
+    }
+}
+
+/// A response with its body read, before status handling.
+struct RawResponse {
+    status: u16,
+    retry_after: Option<u64>,
+    location: Option<String>,
+    body: Vec<u8>,
+}
+
+impl RawResponse {
+    fn read(mut response: http::Response<ureq::Body>) -> Result<Self, ureq::Error> {
+        let header = |name: &str| response.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_owned);
+        let retry_after = header("retry-after").and_then(|v| v.trim().parse::<u64>().ok());
+        let location = header("location");
+        let status = response.status().as_u16();
+        let body = response.body_mut().with_config().limit(MAX_BODY_BYTES).read_to_vec()?;
+        Ok(Self { status, retry_after, location, body })
+    }
+}
+
+fn into_response(raw: RawResponse) -> Result<Response> {
+    let body = if raw.body.iter().all(u8::is_ascii_whitespace) {
+        None
+    } else {
+        match serde_json::from_slice::<Value>(&raw.body) {
+            Ok(value) => Some(value),
+            Err(_) if !(200..300).contains(&raw.status) => None,
+            Err(e) => return Err(Error::invalid_response(format!("response is not JSON ({} {e})", raw.status))),
+        }
+    };
+    match raw.status {
+        200..=299 => Ok(Response { status: raw.status, body }),
+        300..=399 => Err(Error::invalid_response(format!(
+            "unexpected redirect ({}) to {}; check the API URL (redirects are not followed)",
+            raw.status,
+            raw.location.as_deref().unwrap_or("?")
+        ))),
+        status => Err(Error::from_response(status, body, raw.retry_after)),
+    }
+}
+
+/// Trims, strips control characters and enforces the 500-character limit.
+pub fn normalize_reason(reason: Option<&str>) -> Result<Option<String>> {
+    let Some(reason) = reason else { return Ok(None) };
+    let cleaned: String = reason.chars().filter(|c| !c.is_control()).collect();
+    let cleaned = cleaned.trim();
+    if cleaned.is_empty() {
+        return Ok(None);
+    }
+    if cleaned.chars().count() > MAX_REASON_CHARS {
+        return Err(Error::usage(format!("the reason is longer than {MAX_REASON_CHARS} characters")));
+    }
+    Ok(Some(cleaned.to_owned()))
+}
+
+fn retry_delay(retry_after: Option<u64>, attempt: u32) -> Option<Duration> {
+    match retry_after {
+        Some(secs) if secs > MAX_RETRY_AFTER_SECS => None,
+        Some(secs) if secs > 0 => Some(Duration::from_secs(secs)),
+        _ => Some(backoff(attempt)),
+    }
+}
+
+/// 300 ms, 600 ms, 1.2 s, ... plus up to 25 % jitter.
+fn backoff(attempt: u32) -> Duration {
+    let base = BASE_BACKOFF.saturating_mul(1 << attempt.min(6));
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
+    let jitter = base.mul_f64(f64::from(nanos % 1000) / 4000.0);
+    base + jitter
+}
+
+fn is_transient(err: &ureq::Error) -> bool {
+    match err {
+        ureq::Error::ConnectionFailed => true,
+        ureq::Error::Io(io) => matches!(
+            io.kind(),
+            std::io::ErrorKind::ConnectionRefused
+                | std::io::ErrorKind::ConnectionReset
+                | std::io::ErrorKind::ConnectionAborted
+                | std::io::ErrorKind::BrokenPipe
+                | std::io::ErrorKind::UnexpectedEof
+        ),
+        _ => false,
+    }
+}
+
+fn map_transport_error(err: &ureq::Error, url: &str) -> Error {
+    let host = url.split("://").nth(1).and_then(|r| r.split('/').next()).unwrap_or(url);
+    match err {
+        ureq::Error::Timeout(_) => Error::client(ClientCode::Timeout, format!("request to {host} timed out")),
+        ureq::Error::HostNotFound => Error::client(ClientCode::Network, format!("host not found: {host}")),
+        ureq::Error::ConnectionFailed => Error::client(ClientCode::Network, format!("cannot connect to {host}")),
+        ureq::Error::BodyExceedsLimit(_) => Error::invalid_response("response body is too large"),
+        ureq::Error::BadUri(msg) => Error::config(format!("invalid request URL: {msg}")),
+        ureq::Error::Rustls(tls) => tls_error(tls, host),
+        ureq::Error::Io(io) => match io.get_ref().and_then(|e| e.downcast_ref::<rustls::Error>()) {
+            Some(tls) => tls_error(tls, host),
+            None => Error::client(ClientCode::Network, format!("request to {host} failed: {io}")),
+        },
+        other => Error::client(ClientCode::Network, format!("request to {host} failed: {other}")),
+    }
+}
+
+fn tls_error(err: &rustls::Error, host: &str) -> Error {
+    let message = match err {
+        rustls::Error::InvalidCertificate(cert) => {
+            let why = match cert {
+                rustls::CertificateError::Expired | rustls::CertificateError::ExpiredContext { .. } => "it has expired",
+                rustls::CertificateError::NotValidForName | rustls::CertificateError::NotValidForNameContext { .. } => {
+                    "it is not valid for this host name"
+                }
+                rustls::CertificateError::UnknownIssuer => "it is not signed by a trusted authority",
+                _ => "it is not trusted",
+            };
+            format!("the TLS certificate of {host} was rejected: {why} ({cert:?})")
+        }
+        other => format!("TLS connection to {host} failed: {other}"),
+    };
+    Error::client(ClientCode::Network, message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn secret_is_redacted() {
+        let secret = Secret::new("plt_abcdEFGHijkl".into());
+        assert_eq!(format!("{secret:?}"), "Secret([redacted])");
+        assert_eq!(secret.display_prefix(), "plt_abcd…");
+        let client = Client::new(ApiUrl::parse("https://api.example.com").unwrap(), secret).unwrap();
+        assert!(!format!("{client:?}").contains("abcdEFGH"));
+        assert!(Client::new(ApiUrl::parse("https://api.example.com").unwrap(), Secret::new("a\nb".into())).is_err());
+    }
+
+    #[test]
+    fn reason_normalization() {
+        assert_eq!(normalize_reason(None).ok().flatten(), None);
+        assert_eq!(normalize_reason(Some("  \n ")).ok().flatten(), None);
+        assert_eq!(normalize_reason(Some(" fix\r\n login\u{1b} ")).ok().flatten().as_deref(), Some("fix login"));
+        assert_eq!(normalize_reason(Some(&"é".repeat(500))).ok().flatten().map(|r| r.chars().count()), Some(500));
+        assert!(normalize_reason(Some(&"x".repeat(501))).is_err());
+    }
+
+    #[test]
+    fn retry_policy() {
+        assert!(Method::Get.is_retryable());
+        for m in [Method::Post, Method::Put, Method::Patch, Method::Delete] {
+            assert!(!m.is_retryable());
+        }
+        assert_eq!(retry_delay(Some(2), 0), Some(Duration::from_secs(2)));
+        assert!(retry_delay(Some(0), 0).is_some_and(|d| d < Duration::from_secs(1)));
+        assert_eq!(retry_delay(Some(3600), 0), None);
+        let first = backoff(0);
+        assert!(first >= BASE_BACKOFF && first <= BASE_BACKOFF.mul_f64(1.25));
+        assert!(backoff(2) >= BASE_BACKOFF * 4);
+    }
+
+    #[test]
+    fn response_mapping() {
+        let raw = |status, body: &str| RawResponse {
+            status,
+            retry_after: Some(3),
+            location: None,
+            body: body.as_bytes().to_vec(),
+        };
+        assert!(into_response(raw(204, "")).is_ok_and(|r| r.body.is_none()));
+        assert!(into_response(raw(200, "{\"a\":1}")).is_ok_and(|r| r.body.is_some()));
+        assert!(into_response(raw(200, "<html>")).is_err_and(|e| e.code() == "invalid_response"));
+        assert!(into_response(raw(302, "")).is_err_and(|e| e.code() == "invalid_response"));
+        let err = into_response(raw(429, "{\"code\":\"rate_limited\",\"title\":\"Too Many Requests\",\"status\":429}"));
+        assert!(
+            err.is_err_and(
+                |e| matches!(&e, Error::Api(api) if api.retry_after == Some(3)) && e.code() == "rate_limited"
+            )
+        );
+        assert!(
+            into_response(raw(502, "Bad gateway")).is_err_and(|e| matches!(&e, Error::Api(api) if api.status == 502))
+        );
+    }
+}

@@ -1,0 +1,403 @@
+//! The CLI's error type, its problem+json form and its exit code.
+//!
+//! API errors keep the server's RFC 9457 object verbatim (`--json` prints it on
+//! stderr). Errors raised by the CLI itself use the same shape without `status`
+//! and with a client code (`usage`, `not_logged_in`, `network_error`, ...).
+
+use std::fmt;
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+/// Process exit codes. Stable: agents and scripts depend on them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Exit {
+    Ok = 0,
+    Error = 1,
+    Usage = 2,
+    Auth = 3,
+    NotFound = 4,
+    Invalid = 5,
+    RateLimited = 6,
+    HeldForApproval = 10,
+}
+
+impl Exit {
+    pub fn code(self) -> u8 {
+        self as u8
+    }
+}
+
+impl From<Exit> for std::process::ExitCode {
+    fn from(exit: Exit) -> Self {
+        std::process::ExitCode::from(exit.code())
+    }
+}
+
+/// Errors detected by the CLI before or instead of an API response.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClientCode {
+    /// Bad arguments or missing context (exit 2).
+    Usage,
+    /// No token configured (exit 3).
+    NotLoggedIn,
+    /// A name did not match any resource (exit 4).
+    NotFound,
+    /// Rejected locally before sending, e.g. an invalid variable key (exit 5).
+    Invalid,
+    /// Connection, DNS or TLS failure (exit 1).
+    Network,
+    /// The request timed out (exit 1).
+    Timeout,
+    /// Unreadable or insecure configuration (exit 1).
+    Config,
+    /// Local file or terminal I/O failed (exit 1).
+    Io,
+    /// The server answered with something that is not the contract (exit 1).
+    InvalidResponse,
+}
+
+impl ClientCode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Usage => "usage",
+            Self::NotLoggedIn => "not_logged_in",
+            Self::NotFound => "not_found",
+            Self::Invalid => "validation_failed",
+            Self::Network => "network_error",
+            Self::Timeout => "timeout",
+            Self::Config => "config_error",
+            Self::Io => "io_error",
+            Self::InvalidResponse => "invalid_response",
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Usage => "Usage error",
+            Self::NotLoggedIn => "Not logged in",
+            Self::NotFound => "Not found",
+            Self::Invalid => "Invalid input",
+            Self::Network => "Network error",
+            Self::Timeout => "Request timed out",
+            Self::Config => "Configuration error",
+            Self::Io => "I/O error",
+            Self::InvalidResponse => "Invalid response from the API",
+        }
+    }
+
+    fn exit(self) -> Exit {
+        match self {
+            Self::Usage => Exit::Usage,
+            Self::NotLoggedIn => Exit::Auth,
+            Self::NotFound => Exit::NotFound,
+            Self::Invalid => Exit::Invalid,
+            Self::Network | Self::Timeout | Self::Config | Self::Io | Self::InvalidResponse => Exit::Error,
+        }
+    }
+}
+
+/// The fields of an API problem the CLI reads (the raw object is kept as well).
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct Problem {
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub detail: Option<String>,
+    #[serde(default)]
+    pub code: String,
+    #[serde(default)]
+    pub errors: Vec<FieldError>,
+    #[serde(default)]
+    pub request_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct FieldError {
+    #[serde(default)]
+    pub field: String,
+    #[serde(default)]
+    pub code: String,
+}
+
+/// A non-2xx answer from the API.
+#[derive(Clone, Debug)]
+pub struct ApiError {
+    pub status: u16,
+    pub problem: Problem,
+    /// The response body as received (or a synthesized problem if it was not JSON).
+    pub raw: Value,
+    pub retry_after: Option<u64>,
+}
+
+#[derive(Clone, Debug)]
+pub enum Error {
+    Api(Box<ApiError>),
+    /// An error detected by the CLI.
+    Client {
+        code: ClientCode,
+        message: String,
+    },
+}
+
+pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+impl Error {
+    pub fn client(code: ClientCode, message: impl Into<String>) -> Self {
+        Self::Client { code, message: message.into() }
+    }
+
+    pub fn usage(message: impl Into<String>) -> Self {
+        Self::client(ClientCode::Usage, message)
+    }
+
+    pub fn config(message: impl Into<String>) -> Self {
+        Self::client(ClientCode::Config, message)
+    }
+
+    pub fn io(context: &str, err: &std::io::Error) -> Self {
+        Self::client(ClientCode::Io, format!("{context}: {err}"))
+    }
+
+    pub fn not_found(message: impl Into<String>) -> Self {
+        Self::client(ClientCode::NotFound, message)
+    }
+
+    pub fn invalid(message: impl Into<String>) -> Self {
+        Self::client(ClientCode::Invalid, message)
+    }
+
+    pub fn invalid_response(message: impl Into<String>) -> Self {
+        Self::client(ClientCode::InvalidResponse, message)
+    }
+
+    /// Builds an API error from a status and a (possibly non-problem) body.
+    pub fn from_response(status: u16, body: Option<Value>, retry_after: Option<u64>) -> Self {
+        let raw = match body {
+            Some(value @ Value::Object(_)) => value,
+            _ => json!({
+                "type": "about:blank",
+                "title": canonical_reason(status),
+                "status": status,
+                "code": code_for_status(status),
+            }),
+        };
+        let mut problem: Problem = serde_json::from_value(raw.clone()).unwrap_or_default();
+        if problem.code.is_empty() {
+            problem.code = code_for_status(status).to_owned();
+        }
+        if problem.title.is_empty() {
+            problem.title = canonical_reason(status).to_owned();
+        }
+        Self::Api(Box::new(ApiError { status, problem, raw, retry_after }))
+    }
+
+    pub fn exit(&self) -> Exit {
+        match self {
+            Self::Api(api) => exit_for_status(api.status),
+            Self::Client { code, .. } => code.exit(),
+        }
+    }
+
+    /// Stable machine code (`not_found`, `forbidden`, `usage`, ...).
+    pub fn code(&self) -> &str {
+        match self {
+            Self::Api(api) => &api.problem.code,
+            Self::Client { code, .. } => code.as_str(),
+        }
+    }
+
+    /// The problem+json object: the server's own for API errors.
+    pub fn to_problem_json(&self) -> Value {
+        match self {
+            Self::Api(api) => api.raw.clone(),
+            Self::Client { code, message } => json!({
+                "type": "about:blank",
+                "title": code.title(),
+                "detail": message,
+                "code": code.as_str(),
+            }),
+        }
+    }
+
+    /// A short hint about what to do next, for humans and agents.
+    pub fn hint(&self) -> Option<String> {
+        let bin = crate::brand::BIN_NAME;
+        let hint = match self.code() {
+            "unauthenticated" | "session_expired" => {
+                format!(
+                    "The token is invalid, expired or revoked. Create a new one in the dashboard, then run `{bin} login`."
+                )
+            }
+            "not_logged_in" => format!(
+                "Run `{bin} login`, or set {} (and {}).",
+                crate::brand::env_var("TOKEN"),
+                crate::brand::env_var("API_URL")
+            ),
+            "forbidden" => format!(
+                "The token lacks the required scope (`{bin} whoami` lists its scopes), or the action is reserved for \
+                 humans in the dashboard."
+            ),
+            "production_protected" => "The production environment cannot be deleted.".to_owned(),
+            "mfa_setup_required" => {
+                "Two-step verification must be turned on for the account first (dashboard, account security)."
+                    .to_owned()
+            }
+            "rate_limited" => "Too many requests; wait and retry.".to_owned(),
+            _ => return None,
+        };
+        Some(hint)
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Api(api) => {
+                let ApiError { status, problem, retry_after, .. } = api.as_ref();
+                let detail = problem.detail.as_deref().filter(|d| !d.is_empty()).unwrap_or(&problem.title);
+                write!(f, "{detail} ({status} {})", problem.code)?;
+                if !problem.errors.is_empty() {
+                    let fields: Vec<String> =
+                        problem.errors.iter().map(|e| format!("{}: {}", e.field, e.code)).collect();
+                    write!(f, " [{}]", fields.join(", "))?;
+                }
+                if let Some(secs) = retry_after {
+                    write!(f, "; retry after {secs}s")?;
+                }
+                if let Some(id) = &problem.request_id {
+                    write!(f, " request_id={id}")?;
+                }
+                Ok(())
+            }
+            Self::Client { message, .. } => f.write_str(message),
+        }
+    }
+}
+
+pub fn exit_for_status(status: u16) -> Exit {
+    match status {
+        401 | 403 => Exit::Auth,
+        404 => Exit::NotFound,
+        400 | 409 | 413 | 415 | 422 => Exit::Invalid,
+        429 => Exit::RateLimited,
+        _ => Exit::Error,
+    }
+}
+
+fn code_for_status(status: u16) -> &'static str {
+    match status {
+        401 => "unauthenticated",
+        403 => "forbidden",
+        404 => "not_found",
+        409 => "conflict",
+        413 => "payload_too_large",
+        422 => "validation_failed",
+        429 => "rate_limited",
+        400..=499 => "bad_request",
+        _ => "internal",
+    }
+}
+
+fn canonical_reason(status: u16) -> &'static str {
+    match status {
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        409 => "Conflict",
+        413 => "Payload Too Large",
+        415 => "Unsupported Media Type",
+        422 => "Unprocessable Entity",
+        429 => "Too Many Requests",
+        500 => "Internal Server Error",
+        502 => "Bad Gateway",
+        503 => "Service Unavailable",
+        504 => "Gateway Timeout",
+        _ => "Error",
+    }
+}
+
+/// Adds `hint` to a problem object (MCP results and `--json` stderr stay machine-readable).
+pub fn with_hint(mut problem: Value, hint: Option<String>) -> Value {
+    if let (Value::Object(map), Some(hint)) = (&mut problem, hint) {
+        map.insert("hint".to_owned(), Value::String(hint));
+    }
+    problem
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exit_codes_are_stable() {
+        assert_eq!(Exit::Ok.code(), 0);
+        assert_eq!(Exit::Error.code(), 1);
+        assert_eq!(Exit::Usage.code(), 2);
+        assert_eq!(Exit::Auth.code(), 3);
+        assert_eq!(Exit::NotFound.code(), 4);
+        assert_eq!(Exit::Invalid.code(), 5);
+        assert_eq!(Exit::RateLimited.code(), 6);
+        assert_eq!(Exit::HeldForApproval.code(), 10);
+    }
+
+    #[test]
+    fn status_mapping() {
+        for (status, exit) in [
+            (400, Exit::Invalid),
+            (401, Exit::Auth),
+            (403, Exit::Auth),
+            (404, Exit::NotFound),
+            (409, Exit::Invalid),
+            (422, Exit::Invalid),
+            (429, Exit::RateLimited),
+            (500, Exit::Error),
+            (503, Exit::Error),
+        ] {
+            assert_eq!(Error::from_response(status, None, None).exit(), exit, "{status}");
+        }
+    }
+
+    #[test]
+    fn api_problem_is_kept_verbatim() {
+        let body = json!({
+            "type": "about:blank", "title": "Conflict", "status": 409,
+            "detail": "Name taken.", "code": "name_taken", "request_id": "r1", "extra": 1
+        });
+        let err = Error::from_response(409, Some(body.clone()), None);
+        assert_eq!(err.to_problem_json(), body);
+        assert_eq!(err.code(), "name_taken");
+        assert_eq!(err.exit(), Exit::Invalid);
+        assert_eq!(err.to_string(), "Name taken. (409 name_taken) request_id=r1");
+    }
+
+    #[test]
+    fn non_json_error_body_gets_a_problem() {
+        let err = Error::from_response(502, None, None);
+        assert_eq!(err.code(), "internal");
+        assert_eq!(err.to_problem_json()["status"], 502);
+        let limited = Error::from_response(429, Some(Value::String("x".into())), Some(7));
+        assert_eq!(limited.code(), "rate_limited");
+        assert!(limited.to_string().contains("retry after 7s"));
+    }
+
+    #[test]
+    fn field_errors_are_listed() {
+        let body = json!({"title": "Unprocessable Entity", "status": 422, "code": "validation_failed",
+            "errors": [{"field": "name", "code": "too_long"}]});
+        assert!(Error::from_response(422, Some(body), None).to_string().contains("[name: too_long]"));
+    }
+
+    #[test]
+    fn client_errors_have_codes_and_exit() {
+        let err = Error::usage("missing --env");
+        assert_eq!(err.exit(), Exit::Usage);
+        assert_eq!(err.to_problem_json()["code"], "usage");
+        assert!(err.to_problem_json().get("status").is_none());
+        assert_eq!(Error::client(ClientCode::NotLoggedIn, "x").exit(), Exit::Auth);
+        assert_eq!(Error::not_found("x").exit(), Exit::NotFound);
+        assert_eq!(Error::client(ClientCode::Network, "x").exit(), Exit::Error);
+        assert!(Error::client(ClientCode::NotLoggedIn, "x").hint().is_some_and(|h| h.contains("PAAS_TOKEN")));
+    }
+}

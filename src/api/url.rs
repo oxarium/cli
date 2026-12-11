@@ -1,0 +1,206 @@
+//! API base URL validation, path segment checks and query encoding.
+
+use crate::brand;
+use crate::error::{Error, Result};
+
+/// A validated API base URL, without a trailing slash.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApiUrl(String);
+
+impl ApiUrl {
+    /// Accepts `https://host[:port][/prefix]`. Plain `http://` is accepted only
+    /// for loopback hosts (local development), unless `PAAS_ALLOW_INSECURE_HTTP=1`,
+    /// so a bearer token is never sent in clear text by accident.
+    pub fn parse(input: &str) -> Result<Self> {
+        let allow_insecure = brand::env_value("ALLOW_INSECURE_HTTP").is_some_and(|v| v == "1");
+        Self::parse_with(input, allow_insecure)
+    }
+
+    fn parse_with(input: &str, allow_insecure: bool) -> Result<Self> {
+        let s = input.trim();
+        let invalid = |why: &str| Error::config(format!("invalid API URL {s:?}: {why}"));
+        let (scheme, rest) = s.split_once("://").ok_or_else(|| invalid("expected https://host"))?;
+        let scheme = scheme.to_ascii_lowercase();
+        if scheme != "https" && scheme != "http" {
+            return Err(invalid("scheme must be https"));
+        }
+        if rest.contains(['?', '#']) {
+            return Err(invalid("query and fragment are not allowed"));
+        }
+        let (authority, path) = match rest.find('/') {
+            Some(i) => rest.split_at(i),
+            None => (rest, ""),
+        };
+        if authority.contains('@') {
+            return Err(invalid("credentials in the URL are not allowed"));
+        }
+        if authority.chars().any(|c| c.is_whitespace() || c.is_control()) || path.chars().any(char::is_control) {
+            return Err(invalid("contains whitespace or control characters"));
+        }
+        let host = host_of(authority).ok_or_else(|| invalid("missing or malformed host"))?;
+        if scheme == "http" && !allow_insecure && !is_loopback(host) {
+            return Err(invalid(&format!(
+                "plain http is only allowed for localhost (set {}=1 to override)",
+                brand::env_var("ALLOW_INSECURE_HTTP")
+            )));
+        }
+        let base = format!("{scheme}://{authority}{}", path.trim_end_matches('/'));
+        Ok(Self(base))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for ApiUrl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Host part of `host[:port]` or `[v6][:port]`.
+fn host_of(authority: &str) -> Option<&str> {
+    let (host, port) = if authority.starts_with('[') {
+        let end = authority.find(']')?;
+        let (host, rest) = authority.split_at(end + 1);
+        if rest.is_empty() { (host, None) } else { (host, Some(rest.strip_prefix(':')?)) }
+    } else {
+        match authority.rsplit_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (authority, None),
+        }
+    };
+    if let Some(port) = port
+        && (port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) || port.parse::<u16>().is_err())
+    {
+        return None;
+    }
+    if host.is_empty() || host == "[]" { None } else { Some(host) }
+}
+
+fn is_loopback(host: &str) -> bool {
+    let host = host.to_ascii_lowercase();
+    if host == "localhost" || host.ends_with(".localhost") || host == "[::1]" {
+        return true;
+    }
+    host.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+/// True for the canonical textual form of a UUID (any version).
+pub fn is_uuid(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 36
+        && b.iter().enumerate().all(|(i, c)| match i {
+            8 | 13 | 18 | 23 => *c == b'-',
+            _ => c.is_ascii_hexdigit(),
+        })
+}
+
+/// Checks an id before it is placed in a URL path.
+pub fn id_segment<'a>(what: &str, id: &'a str) -> Result<&'a str> {
+    if is_uuid(id) { Ok(id) } else { Err(Error::usage(format!("invalid {what} id {id:?}: expected a UUID"))) }
+}
+
+/// Variable keys: `^[A-Z_][A-Z0-9_]{0,127}$` (contract).
+pub fn is_valid_key(key: &str) -> bool {
+    let b = key.as_bytes();
+    !b.is_empty()
+        && b.len() <= 128
+        && (b[0].is_ascii_uppercase() || b[0] == b'_')
+        && b.iter().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || *c == b'_')
+}
+
+/// Builds `?a=b&c=d` from the present parameters (RFC 3986 percent-encoding).
+pub fn query_string(params: &[(&str, Option<&str>)]) -> String {
+    let mut out = String::new();
+    for (name, value) in params {
+        if let Some(value) = value {
+            out.push(if out.is_empty() { '?' } else { '&' });
+            out.push_str(&encode(name));
+            out.push('=');
+            out.push_str(&encode(value));
+        }
+    }
+    out
+}
+
+fn encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_https_and_normalizes() {
+        assert_eq!(
+            ApiUrl::parse_with("https://api.example.com/", false).map(|u| u.0).ok().as_deref(),
+            Some("https://api.example.com")
+        );
+        assert_eq!(
+            ApiUrl::parse_with(" HTTPS://api.example.com:8443/base/ ", false).map(|u| u.0).ok().as_deref(),
+            Some("https://api.example.com:8443/base")
+        );
+    }
+
+    #[test]
+    fn http_only_for_loopback() {
+        for ok in ["http://127.0.0.1:8482", "http://localhost:8080", "http://[::1]:80", "http://app.localhost"] {
+            assert!(ApiUrl::parse_with(ok, false).is_ok(), "{ok}");
+        }
+        for bad in ["http://api.example.com", "http://10.0.0.1:8080", "http://127.0.0.1.evil.com"] {
+            assert!(ApiUrl::parse_with(bad, false).is_err(), "{bad}");
+        }
+        assert!(ApiUrl::parse_with("http://api.example.com", true).is_ok());
+    }
+
+    #[test]
+    fn rejects_malformed() {
+        for bad in [
+            "api.example.com",
+            "ftp://x",
+            "https://",
+            "https://user:pw@api.example.com",
+            "https://api.example.com?x=1",
+            "https://api.example.com#f",
+            "https://api.example.com:port",
+            "https://api.example.com:99999",
+            "https://api .example.com",
+            "https://[::1",
+        ] {
+            assert!(ApiUrl::parse_with(bad, false).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn uuid_and_key_validation() {
+        assert!(is_uuid("0193b5e0-7c1a-7d2e-9f00-0123456789ab"));
+        assert!(!is_uuid("0193b5e0-7c1a-7d2e-9f00-0123456789a"));
+        assert!(!is_uuid("../../v1/workspaces/0193b5e0-7c1a-7d2e"));
+        assert!(id_segment("project", "x/../y").is_err());
+        assert!(is_valid_key("DATABASE_URL"));
+        assert!(is_valid_key("_X1"));
+        assert!(!is_valid_key("1X"));
+        assert!(!is_valid_key("lower"));
+        assert!(!is_valid_key("A-B"));
+        assert!(!is_valid_key(""));
+        assert!(!is_valid_key(&"A".repeat(129)));
+        assert!(is_valid_key(&"A".repeat(128)));
+    }
+
+    #[test]
+    fn query_encoding() {
+        assert_eq!(query_string(&[("a", Some("x y/ü")), ("b", None), ("c", Some("v.1~"))]), "?a=x%20y%2F%C3%BC&c=v.1~");
+        assert_eq!(query_string(&[("a", None)]), "");
+    }
+}

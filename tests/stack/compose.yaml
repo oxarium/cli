@@ -1,0 +1,62 @@
+# Isolated backend for the CLI's end-to-end tests. Started and removed by
+# scripts/e2e.sh; never shares anything with the development stack (project
+# "paas", ports 8480/5480).
+#
+# Compose project: paas-cli-test. Host ports: API 127.0.0.1:8482, Postgres 127.0.0.1:5482.
+# The backend image is built from ../backend (read only) and tagged paas-backend:cli-test.
+name: paas-cli-test
+
+services:
+  postgres:
+    image: postgres:18-alpine@sha256:160c9d77c84f677c94b26bd4756374f9e5a482a2d225b727776e4d8ad864bf58
+    environment:
+      POSTGRES_DB: paas
+      POSTGRES_USER: paas
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?run scripts/e2e.sh}"
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+    # Throwaway data: nothing survives `down`.
+    tmpfs:
+      - /var/lib/postgresql
+    ports:
+      - "127.0.0.1:5482:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U paas -d paas"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    security_opt:
+      - no-new-privileges:true
+
+  backend:
+    build:
+      context: ../../../backend
+    image: paas-backend:cli-test
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://paas:${POSTGRES_PASSWORD}@postgres:5432/paas
+      ENCRYPTION_KEY: "${ENCRYPTION_KEY:?run scripts/e2e.sh}"
+      ENCRYPTION_KEY_ID: k1
+      BIND_ADDR: 0.0.0.0:8080
+      ALLOWED_ORIGINS: http://127.0.0.1:5182
+      PUBLIC_DASHBOARD_URL: http://127.0.0.1:5182
+      COOKIE_SECURE: "false"
+      SETUP_TOKEN: "${SETUP_TOKEN:?run scripts/e2e.sh}"
+      # The test's human account has no TOTP (contract: development only).
+      REQUIRE_MFA: "false"
+      LOG_FORMAT: json
+      LOG_LEVEL: warn
+      ACCESS_LOG: "false"
+    ports:
+      - "127.0.0.1:8482:8080"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "/paas-backend", "healthcheck"]
+      interval: 2s
+      timeout: 5s
+      retries: 30

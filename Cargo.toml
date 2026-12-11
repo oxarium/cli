@@ -1,0 +1,46 @@
+[package]
+name = "paas-cli"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+publish = false
+description = "Command-line client and MCP server for the platform API"
+
+[[bin]]
+# Keep in sync with `brand::BIN_NAME` (the product name is not final).
+name = "paas"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4.6.10", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions", "color"] }
+serde = { version = "1.0.230", default-features = false, features = ["derive", "std"] }
+serde_json = { version = "1.0.157", default-features = false, features = ["std", "preserve_order"] }
+toml = { version = "1.2.3", default-features = false, features = ["std", "parse", "display", "serde"] }
+ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+# aws-lc-rs: hybrid post-quantum key exchange (X25519MLKEM768) for traffic that carries secret values.
+rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
+rpassword = { version = "7.5.5", default-features = false }
+unicode-width = { version = "0.2.3", default-features = false }
+rmcp = { version = "3.13.0", default-features = false, features = ["server", "macros", "transport-io"] }
+schemars = { version = "1.2.3", default-features = false, features = ["derive", "std"] }
+tokio = { version = "1.54.1", default-features = false, features = ["rt", "io-std"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = true
+debug = false
+# Not "abort": a panic inside one MCP tool call is caught by spawn_blocking and
+# answered as a tool error instead of killing the agent's session (+0.5 MB).
+panic = "unwind"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"

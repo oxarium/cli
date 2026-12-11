@@ -1,0 +1,3 @@
+# Tests may unwrap; runtime code may not (see [lints.clippy] in Cargo.toml).
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
