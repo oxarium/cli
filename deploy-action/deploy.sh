@@ -146,8 +146,14 @@ case "$EVENT_NAME" in
     install_oxa
     deploy
     ;;
-  pull_request | pull_request_target)
+  pull_request_target)
+    # That event runs with the repository's secrets, and this action builds the pull
+    # request's code: together they hand the token to whoever opens a pull request.
+    fail "pull_request_target is not supported: use pull_request"
+    ;;
+  pull_request)
     [[ -n "${PR_BRANCH:-}" && -n "${PR_NUMBER:-}" ]] || fail "the event has no pull request"
+    [[ "${PR_HEAD_REPO:-}" == "${GITHUB_REPOSITORY:-}" ]] || fail "pull requests from forks are not deployed"
     install_oxa
     if [[ "${EVENT_ACTION:-}" == closed ]]; then
       delete_preview

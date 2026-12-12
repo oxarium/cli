@@ -95,6 +95,51 @@ in a public issue.
   numbers excepted) with `'` and quotes them, so a spreadsheet shows them as text (OWASP "CSV
   injection"). `--csv-raw` disables this for machine consumers; tsv and json are never altered.
 
+## Deployments (`oxa deploy`)
+
+- **Images are pinned.** `--image` takes `image@sha256:<64 hex>` only; a tag without a digest
+  is refused before any request, because a tag can change between the plan a human approves
+  and the release. After `--build local` the digest is the one the registry reported for the
+  push, and it is checked with the same parser.
+- **Registry credentials.** The instance's registry accepts the user `oxa` with the API token
+  as password. `--build local` gives the token to `docker login --password-stdin` (never as
+  an argument, so it is not in the process list) under a `DOCKER_CONFIG` directory created for
+  that run inside a private temporary directory (mode 0700). The directory is deleted when the
+  push ends, when it fails, and on SIGINT, SIGTERM and SIGHUP; nothing is written to
+  `~/.docker/config.json`, and no credential helper of the user is involved. Builds run
+  before the login, with the user's own Docker configuration and without `OXA_TOKEN` in
+  docker's environment. Every line docker prints passes a filter that replaces the token, and
+  is made terminal-safe. A `kill -9` of `oxa` during the push can leave the directory behind;
+  it holds the token in docker's base64 form and is readable by the user only.
+- **`build_env`.** Values come from the local environment and reach `docker build` as a
+  BuildKit secret file (mode 0600, deleted after the build), not as `--build-arg`: they are
+  not stored in the image history. Managed variables (`DATABASE_URL`, …) are refused as
+  `build_env` keys.
+- **Source upload.** The archive is built from the project directory only: `.git`, `.oxa`,
+  `node_modules` and `.env`, `.env.*` (except `.env.example`, `.sample`, `.template`,
+  `.defaults`) are left out by default, then `.gitignore` and `.oxaignore` apply. A
+  default exclusion is lifted only by an explicit `!pattern` in the root `.oxaignore`.
+  Symbolic links are stored as links and never followed; a link whose target is absolute or
+  leaves the directory is skipped with a warning, as are sockets, pipes and devices. Entry
+  names are relative, without `..`; owner, time and modes are normalized. So no file outside
+  the directory can be read into the archive. The size limit (100 MiB compressed, and the
+  instance's `max_bytes`) is enforced while writing, to an unnamed temporary file.
+- **Presigned URL.** The upload goes to the URL the API returned, over HTTPS only (plain HTTP
+  only to loopback, or with `OXA_ALLOW_INSECURE_HTTP=1`), with the headers the API listed and
+  **without** the API token: `Authorization` is never sent to object storage. The URL is a
+  short-lived credential: it is not printed, not part of `--json` output, and redacted in
+  debug output. If the upload fails the deployment is canceled.
+- **`oxarium.toml` and migrations** are read from the project directory only: paths that are
+  absolute or contain `..` are refused, migration files must be regular files (links are an
+  error, not followed), and names and sizes are checked against the contract before sending.
+- **What the plan shows is server text.** Service names, image names, migration file names,
+  SQL statements, Git messages and build output are escaped before they reach the terminal.
+- **`oxa init`** writes only below the directory it is given, never through a symbolic link,
+  and keeps existing files unless `--force`.
+- **GitHub Action.** Inputs and event fields are passed as environment variables; the `oxa`
+  binary it downloads runs only when its SHA-256 matches the pinned input; the token is
+  masked in the log. See the README for why `pull_request_target` must not be used.
+
 ## Tunnel (`oxa db tunnel`)
 
 The tunnel gives local programs a port that speaks the PostgreSQL protocol to the database,
@@ -243,7 +288,8 @@ as a fact.
 - Dependencies are pinned in `Cargo.lock`; the static build uses `--locked` and an Alpine
   Rust image pinned by digest.
 - `cargo audit` and `cargo deny check` (advisories, bans, licenses, sources; crates.io only)
-  are clean as of 2026-12-11 (advisory database 9af89d8, 1641 advisories, 162 crates).
+  are clean as of 2026-12-12 (advisory database 9af89d8, 1641 advisories, 179 crates).
+  `deny.toml` allows BSD-2-Clause for `zstd-sys` (the license of the zstd C library).
 
 ### Advisory review of direct dependencies
 
@@ -276,7 +322,22 @@ crates they pull in), checked against the versions in `Cargo.lock`:
 | chacha20 | 0.10.2 | RUSTSEC-2019-0029 | fixed in 0.2.3 |
 | sha1, data-encoding, signal-hook-registry | 0.11.0, 2.11.1, 1.4.9 | none | – |
 | bytes / slab | 1.12.2 / 0.4.12 | RUSTSEC-2026-0007; 2025-0047 | fixed in 1.11.1; 0.4.11 |
-| tempfile (dev) | 3.27.0 | none | – |
+| tar | 0.4.46 | RUSTSEC-2018-0002, 2021-0080, 2026-0067, -0068 | all fixed (≥ 0.4.45); all concern unpacking, and the CLI only writes archives |
+| zstd / zstd-safe / zstd-sys | 0.14.5 / 8.4.0 / 2.2.0 | RUSTSEC-2026-0391 … -0393; -0395 … -0406; -0410 | all fixed (≥ 0.14.3, ≥ 8.2.0, ≥ 2.1.2); the CLI only compresses, single-threaded, no dictionaries |
+| ignore (globset, walkdir, regex-automata, regex-syntax, aho-corasick, bstr, same-file) | 0.4.35 | none | – |
+| crossbeam-deque / -epoch / -utils (via ignore) | 0.8.8 / 0.9.21 / 0.8.23 | RUSTSEC-2021-0093; 2026-0204; 2022-0041 | all fixed (≥ 0.8.1, ≥ 0.9.20, ≥ 0.8.7); the parallel walker is not used |
+| sha2 | 0.11.3 | RUSTSEC-2021-0100 | fixed in 0.9.8 |
+| base64 | 0.23.1 | RUSTSEC-2017-0004 | fixed in 0.5.2 |
+| filetime (via tar) | 0.2.30 | none | – |
+| tempfile | 3.27.0 | none | – |
+
+Added for deployments (iteration 4), each with default features off: `tar` (writes the source
+archive; no `xattr`), `zstd` (compresses it; the contract fixes `tar.zst`, and the crate builds
+the reference C library, which is why a C compiler is needed at build time, as for
+`aws-lc-sys`), `ignore` (`.gitignore` semantics for the archive, by the ripgrep authors;
+reimplementing those rules would be the riskier choice), `sha2` (digest of the archive sent
+with the request), `base64` (HTTP Basic for the registry token check), `tempfile` (unnamed
+archive file and the private build directory; it was a dev-dependency before).
 
 `chrono` is banned (RUSTSEC-2026-0543 and older); rmcp's default features, which pull it in,
 are off.

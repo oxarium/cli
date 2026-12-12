@@ -71,7 +71,7 @@ oxa projects rename NEW_NAME [--project P]
 oxa projects delete [PROJECT] [--confirm NAME]       # asks for the name; human-only in the API
 oxa envs list
 oxa envs create NAME                                  # preview environment
-oxa envs delete NAME [--yes]
+oxa envs delete NAME [--yes]                          # or --branch BRANCH: that branch's preview
 oxa vars list --env NAME                              # keys only; values are write-only
 oxa vars set KEY --env NAME                           # value from hidden prompt or stdin
 oxa vars set KEY --env NAME --from-file secret.pem    # exact file contents
@@ -330,6 +330,78 @@ oxa migrations plan | apply [--dir PATH] [--yes] | list
 - `init` writes only inside the directory it is given: existing files are kept unless
   `--force`, and it never writes through a symbolic link.
 
+### Templates
+
+`templates/` holds two starters; `oxa init --template NAME [DIR]` writes one (they are compiled
+into the binary, and a test keeps that copy identical to the directory).
+
+| Template | Services | Runtime image |
+| --- | --- | --- |
+| `nextjs` | `web` (Next.js 16, standalone output), health at `/api/health` | Alpine + the `node` binary only |
+| `vite-hono` | `web` (Vite build served by BusyBox `httpd`, health at `/healthz`) and `api` (Hono on Node, health at `/healthz`) | BusyBox; Alpine + `node` |
+
+Each service has an `oxarium.toml` entry and a multi-stage `Dockerfile` that builds with plain
+`docker build`: base images pinned by digest, `npm ci` from the committed lockfile, exact
+dependency versions, a non-root user, a read-only application directory, and the server
+listening on `$PORT`. The same Dockerfiles are the builder templates `--build local` uses for a
+service that has none of its own (`nextjs`, `vite`, `node` with npm; other builders need a
+Dockerfile). `build_env` variables are read from the local environment and reach the build as
+a BuildKit secret (`oxarium_build_env`), never as build arguments, so they stay out of the
+image history.
+
+Measured on the development host (4 shared CPUs, `docker build --no-cache`, 2026-12-12):
+`nextjs` 80 s, 247 MB as docker reports it (about 173 MB unpacked, of which `node` is 126 MB);
+`vite-hono/web` 24 s, 2.5 MB; `vite-hono/api` 51 s, 201 MB (about 140 MB unpacked). All three
+answered their health endpoint and `/` as a non-root user on a read-only root filesystem.
+
+### GitHub Action
+
+`deploy-action/` is a composite action: it runs `oxa deploy --build local` on the runner
+(Docker is preinstalled on GitHub's Linux runners), so the instance needs no builder.
+
+```yaml
+on:
+  push: { branches: [main] }
+  pull_request: { types: [opened, synchronize, reopened, closed] }
+permissions: { contents: read, pull-requests: write }
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@<commit sha>
+      - uses: oxarium/cli/deploy-action@<commit sha>
+        with:
+          api-url: https://api.oxarium.example.com
+          token: ${{ secrets.OXARIUM_TOKEN }}
+          project: shop
+          oxa-download-url: https://…/oxa-x86_64-linux
+          oxa-sha256: <sha256 of that file>
+```
+
+| Event | What happens |
+| --- | --- |
+| `push` | deploy to `environment` (default `production`) |
+| `pull_request` opened, synchronize, reopened | deploy to the preview environment of the branch (`oxa deploy --preview BRANCH`, created by the API when missing); one comment on the pull request with the URL, updated on later pushes |
+| `pull_request` closed | `oxa envs delete --branch BRANCH --yes` removes that preview |
+
+Inputs: `api-url`, `token`, `project` (required); `workspace`, `directory` (default `.`),
+`environment` (default `production`), `registry`, `oxa-path`, `oxa-download-url` +
+`oxa-sha256`, `wait-timeout` (default `30m`), `comment` (default `true`), `github-token`.
+Outputs: `status` (`ready`, `held`, `deleted`, `skipped`), `deployment-id`, `approval-id`, `url`.
+
+- The token needs `projects:read`, `deployments:read` and `deployments:write` (and
+  `projects:write` to delete previews). A production deployment by a token is **held**: the
+  job succeeds with `status: held` and the approval id in the summary; a human approves in the
+  dashboard and the release goes on without another run.
+- `oxa` is taken from `oxa-path`, or downloaded from `oxa-download-url` and run only when its
+  SHA-256 equals `oxa-sha256`, or from `PATH`. There is no default download location.
+- Inputs and event fields (branch names are chosen by the pull request's author) reach the
+  script as environment variables, never as text pasted into it. Pull requests from forks
+  get no secrets, so they do not deploy; do not use `pull_request_target` to work around that,
+  because the action builds the pull request's code.
+- The action has not been run on GitHub yet; its script was exercised locally with stub
+  `oxa` and `gh` binaries. `shellcheck` was not available on the development host.
+
 ## MCP server
 
 `oxa mcp` runs an MCP server on stdio. It uses the same token as the CLI (`OXA_TOKEN` /
@@ -449,11 +521,18 @@ files), `src/context.rs` (resolving workspace/project/environment selectors),
 `src/commands/` (one module per command group; `db/render.rs` formats query results,
 `db/tunnel.rs` is the tunnel), `src/output.rs` (tables, JSON, errors), `src/tls.rs` (TLS
 settings shared by HTTP and WebSocket), `src/timeutil.rs` (durations and RFC 3339 without a
-date crate), `src/mcp/` (MCP server; reuses the API client and resolver).
+date crate), `src/deploy/` (what a deployment needs before the API is called: `oxarium.toml`, image
+references, the source archive, migration files, detection, docker, following a deployment,
+SSE), `src/templates.rs` (the embedded templates), `src/mcp/` (MCP server; reuses the API
+client and resolver), `deploy-action/` (the GitHub Action).
 
 Tests: `tests/cli_offline.rs` and `tests/cli_db.rs` run the binary against a scripted HTTP
-server; `tests/tunnel.rs` adds a scripted WebSocket endpoint; `tests/e2e.rs` skips its database
-scenarios unless `/v1/meta` lists the `databases` feature.
+server, `tests/cli_compute.rs` does the same for deployments, services, logs, domains,
+migrations and the compute MCP tools; `tests/tunnel.rs` adds a scripted WebSocket endpoint;
+`tests/e2e.rs` skips its database scenarios unless `/v1/meta` lists the `databases` feature, and
+its compute scenarios unless it lists `compute` and `OXA_E2E_IMAGE` names an image pinned by
+digest that the instance's nodes can pull and that serves HTTP on `$PORT` (`OXA_E2E_IMAGE_2`
+for the second deployment).
 
 See [SECURITY.md](SECURITY.md) for token handling, file permissions, the MCP server's
 capabilities and the dependency advisory review.
