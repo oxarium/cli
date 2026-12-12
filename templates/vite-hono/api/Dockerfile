@@ -26,4 +26,5 @@ ARG START="node src/index.js"
 ENV OXARIUM_START=${START}
 USER 10001:10001
 EXPOSE 8080
-CMD ["sh", "-c", "exec ${OXARIUM_START}"]
+# eval, so that $PORT and quotes in the start command mean what they say.
+CMD ["sh", "-c", "eval \"exec $OXARIUM_START\""]
