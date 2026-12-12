@@ -7,15 +7,16 @@ use std::process::{Command, Stdio};
 use serde_json::{Map, Value, json};
 
 use super::{Ctx, Session};
-use crate::api::models::{Deployment, DeploymentCreated, Environment, ServiceRuntime};
+use crate::api::models::{Deployment, Environment, ServiceRuntime};
 use crate::api::{Client, Json, PageRequest, collect_pages};
 use crate::brand;
 use crate::cli::{DeployArgs, WaitArgs};
 use crate::context::ProjectRef;
+use crate::deploy::create::{self, Notice};
 use crate::deploy::progress::{self, Follow, Followed};
-use crate::deploy::{archive, config, docker, image, migrations};
-use crate::error::{ClientCode, Error, Exit, Result};
-use crate::output::{format_bytes, short_time};
+use crate::deploy::{config, docker, image};
+use crate::error::{Error, Exit, Result};
+use crate::output::short_time;
 use crate::sanitize::display;
 
 /// The project and environment a command acts on (`--project`, `--env`, the link).
@@ -77,14 +78,18 @@ pub fn finish(ctx: &Ctx, client: &Client, deployment: Json<Deployment>, wait: &W
     if should_wait(ctx, wait) {
         return follow(ctx, client, deployment, wait.timeout, wait.interval);
     }
+    // Already held (a promotion that reuses its images): say so, also without waiting.
+    let held = progress::final_exit(&deployment.value) == Some(Exit::HeldForApproval);
     if ctx.out.is_json() {
         ctx.out.json_value(&deployment.raw);
+    } else if held {
+        report(ctx, client, &deployment.value, Exit::HeldForApproval);
     } else {
         let d = &deployment.value;
         ctx.out.line(&format!("status     {}", display(&d.status)));
         ctx.out.note(&format!("Follow it with `{} deployments wait {}`.", brand::BIN_NAME, display(&d.id)));
     }
-    Ok(Exit::Ok)
+    Ok(if held { Exit::HeldForApproval } else { Exit::Ok })
 }
 
 /// Follows a deployment and reports how it ended.
@@ -233,6 +238,8 @@ pub fn run(ctx: &Ctx, args: DeployArgs) -> Result<Exit> {
         ctx.out.warn(&format!("{}: unknown key `{}`; the instance may refuse it", brand::CONFIG_FILE, display(key)));
     }
 
+    create::check_services(&loaded, &images)?;
+
     let resolver = session.resolver();
     let project = resolver.project(ctx.global.project.as_deref(), ctx.global.workspace.as_deref())?;
     // A preview deployment is sent to the production environment with the branch.
@@ -262,26 +269,19 @@ pub fn run(ctx: &Ctx, args: DeployArgs) -> Result<Exit> {
     }
 
     let created = if !images.is_empty() {
-        check_services(&loaded, &images)?;
-        request.insert("source".to_owned(), images_source(&dir, &loaded, &images)?);
+        request.insert("source".to_owned(), create::images_source(&dir, &loaded, &images)?);
         client.create_deployment(&env.id, &Value::Object(request), ctx.reason())?
     } else if args.build.is_some() {
         let images = build_local(ctx, client, &project, &dir, &loaded, &args)?;
-        request.insert("source".to_owned(), images_source(&dir, &loaded, &images)?);
+        request.insert("source".to_owned(), create::images_source(&dir, &loaded, &images)?);
         client.create_deployment(&env.id, &Value::Object(request), ctx.reason())?
     } else {
-        upload(ctx, client, &env.id, &dir, request)?
+        create::upload(client, &env.id, &dir, request, ctx.reason(), |notice| match notice {
+            Notice::Info(text) => ctx.out.note(&text),
+            Notice::Warning(text) => ctx.out.warn(&text),
+        })?
     };
-    finish(ctx, client, without_upload(created), &args.wait)
-}
-
-/// The deployment of a creation answer; the presigned upload URL is dropped.
-pub fn without_upload(created: Json<DeploymentCreated>) -> Json<Deployment> {
-    let mut raw = created.raw;
-    if let Some(object) = raw.as_object_mut() {
-        object.remove("upload");
-    }
-    Json { value: created.value.deployment, raw }
+    finish(ctx, client, create::without_upload(created), &args.wait)
 }
 
 /// `--dir`, else the directory that holds `.oxa/`, else the working directory.
@@ -340,41 +340,6 @@ fn git_info(dir: &Path, args: &DeployArgs) -> Option<Value> {
         "author": cut(author, 100),
         "pull_request": args.pull_request,
     }))
-}
-
-/// Images must name services of `oxarium.toml` when the file lists any.
-fn check_services(loaded: &config::Loaded, images: &docker::Images) -> Result<()> {
-    if loaded.text.is_none() {
-        return Ok(());
-    }
-    let services: Vec<String> = loaded.config.services().into_iter().map(|s| s.name).collect();
-    match images.keys().find(|name| !services.contains(name)) {
-        Some(unknown) => Err(Error::usage(format!(
-            "--image: {} has no service {unknown:?} (services: {})",
-            brand::CONFIG_FILE,
-            services.join(", ")
-        ))),
-        None => Ok(()),
-    }
-}
-
-/// `source` of an `images` deployment: the images, `oxarium.toml` as it is,
-/// and the migration files and seed it names.
-fn images_source(dir: &Path, loaded: &config::Loaded, images: &docker::Images) -> Result<Value> {
-    let mut source = Map::new();
-    source.insert("type".to_owned(), json!("images"));
-    source.insert("images".to_owned(), json!(images));
-    if let Some(text) = &loaded.text {
-        source.insert("config".to_owned(), json!(text));
-    }
-    if let Some(path) = &loaded.config.database.migrations {
-        let files = migrations::collect(&dir.join(path))?;
-        source.insert("migrations".to_owned(), migrations::to_json(&files));
-    }
-    if let Some(path) = &loaded.config.database.seed {
-        source.insert("seed".to_owned(), json!(migrations::read_seed(&dir.join(path))?));
-    }
-    Ok(Value::Object(source))
 }
 
 /// Builds every service with docker, pushes to the instance's registry and
@@ -458,128 +423,9 @@ fn build_local(
     Ok(images)
 }
 
-/// Packs the directory, creates the deployment, uploads the archive and starts it.
-fn upload(
-    ctx: &Ctx,
-    client: &Client,
-    environment_id: &str,
-    dir: &Path,
-    mut request: Map<String, Value>,
-) -> Result<Json<DeploymentCreated>> {
-    if !client.meta()?.value.has("builds") {
-        return Err(Error::client(
-            ClientCode::Invalid,
-            format!(
-                "this instance does not build from source (builds_unavailable). Build here and deploy the images: \
-                 `{bin} deploy --build local` (needs Docker), or `{bin} deploy --image service=image@sha256:…`",
-                bin = brand::BIN_NAME
-            ),
-        ));
-    }
-    let packed = archive::pack(dir, archive::MAX_SOURCE_BYTES)?;
-    for skipped in &packed.skipped {
-        ctx.out.warn(&format!("not uploaded: {}", display(skipped)));
-    }
-    if packed.entries == 0 {
-        return Err(Error::invalid(format!("{} has no files to upload", dir.display())));
-    }
-    ctx.out.note(&format!(
-        "Packed {} files ({} -> {})",
-        packed.entries,
-        format_bytes(packed.raw_bytes),
-        format_bytes(packed.size_bytes)
-    ));
-    request.insert(
-        "source".to_owned(),
-        json!({ "type": "upload", "sha256": packed.sha256, "size_bytes": packed.size_bytes }),
-    );
-    let created = client.create_deployment(environment_id, &Value::Object(request), ctx.reason())?;
-    let id = created.value.deployment.id.clone();
-    let sent = (|| {
-        let upload = created
-            .value
-            .upload
-            .as_ref()
-            .ok_or_else(|| Error::invalid_response("the deployment has no upload URL for its source"))?;
-        if let Some(max) = upload.max_bytes
-            && packed.size_bytes > max
-        {
-            return Err(Error::invalid(format!(
-                "the source archive is {} and the instance accepts {}; exclude files with {} or .gitignore, or use \
-                 `{} deploy --build local`",
-                format_bytes(packed.size_bytes),
-                format_bytes(max),
-                brand::IGNORE_FILE,
-                brand::BIN_NAME
-            )));
-        }
-        client.put_presigned(&upload.url, &upload.headers, packed.file)?;
-        client.start_deployment(&id)
-    })();
-    match sent {
-        Ok(started) => {
-            let mut raw = started.raw;
-            if let (Some(object), Some(number)) = (raw.as_object_mut(), created.raw.get("number")) {
-                object.entry("number").or_insert_with(|| number.clone());
-            }
-            Ok(Json { value: DeploymentCreated { deployment: started.value, upload: None }, raw })
-        }
-        Err(err) => {
-            // Do not leave a deployment waiting for an archive that will not come.
-            let _ = client.cancel_deployment(&id, Some("the source upload failed"));
-            Err(err)
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const DIGEST: &str = "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
-
-    #[test]
-    fn images_source_carries_config_migrations_and_seed() {
-        let dir = tempfile::tempdir().unwrap();
-        let toml =
-            "[services.web]\nkind = \"web\"\n\n[database]\nmigrations = \"db/migrations\"\nseed = \"db/seed.sql\"\n";
-        std::fs::write(dir.path().join("oxarium.toml"), toml).unwrap();
-        std::fs::create_dir_all(dir.path().join("db/migrations")).unwrap();
-        std::fs::write(dir.path().join("db/migrations/0002_b.sql"), "select 2;").unwrap();
-        std::fs::write(dir.path().join("db/migrations/0001_a.sql"), "select 1;").unwrap();
-        std::fs::write(dir.path().join("db/seed.sql"), "insert into t values (1);").unwrap();
-        let loaded = config::load(dir.path()).unwrap();
-        let images: docker::Images = [("web".to_owned(), format!("r.example/p/web@{DIGEST}"))].into();
-        check_services(&loaded, &images).unwrap();
-        let source = images_source(dir.path(), &loaded, &images).unwrap();
-        assert_eq!(
-            source,
-            json!({"type": "images", "images": {"web": format!("r.example/p/web@{DIGEST}")}, "config": toml,
-                   "migrations": [{"name": "0001_a.sql", "sql": "select 1;"}, {"name": "0002_b.sql", "sql": "select 2;"}],
-                   "seed": "insert into t values (1);"})
-        );
-        let other: docker::Images = [("api".to_owned(), format!("r.example/p/api@{DIGEST}"))].into();
-        assert!(check_services(&loaded, &other).unwrap_err().to_string().contains("has no service \"api\""));
-
-        let bare = tempfile::tempdir().unwrap();
-        let loaded = config::load(bare.path()).unwrap();
-        check_services(&loaded, &other).unwrap();
-        assert_eq!(
-            images_source(bare.path(), &loaded, &other).unwrap(),
-            json!({"type": "images", "images": {"api": format!("r.example/p/api@{DIGEST}")}})
-        );
-    }
-
-    #[test]
-    fn the_upload_url_never_reaches_the_output() {
-        let raw = json!({"id": "0193b5e0-7c1a-7d2e-9f00-000000000020", "number": 3, "status": "awaiting_upload",
-                         "upload": {"url": "https://bucket.example/src?X-Amz-Signature=secret", "headers": {},
-                                    "max_bytes": 1, "expires_at": "2026-12-12T10:00:00Z"}});
-        let created = Json { value: serde_json::from_value(raw.clone()).unwrap(), raw };
-        let deployment = without_upload(created);
-        assert_eq!(deployment.value.number, 3);
-        assert!(!deployment.raw.to_string().contains("X-Amz-Signature"));
-    }
 
     #[test]
     fn git_shas() {

@@ -13,6 +13,7 @@
 
 pub mod archive;
 pub mod config;
+pub mod create;
 pub mod detect;
 pub mod docker;
 pub mod image;

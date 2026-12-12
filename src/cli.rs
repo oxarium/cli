@@ -177,7 +177,7 @@ pub struct DeployArgs {
     #[arg(long, value_name = "HOST", requires = "build")]
     pub registry: Option<String>,
     /// --build local: platform of the images
-    #[arg(long, value_name = "OS/ARCH", requires = "build", default_value = "linux/amd64")]
+    #[arg(long, value_name = "OS/ARCH", requires = "build", default_value = crate::deploy::docker::DEFAULT_PLATFORM)]
     pub platform: String,
     /// Commit recorded with the deployment [default: from the local Git repository]
     #[arg(long, value_name = "SHA")]
@@ -1120,7 +1120,6 @@ mod tests {
     #[test]
     fn compute_commands() {
         let cli = parse(&[
-            "oxa",
             "deploy",
             "--image",
             "web=r/p/web@sha256:aa",
@@ -1137,55 +1136,39 @@ mod tests {
         assert_eq!(args.wait.timeout, Duration::from_secs(1800));
         assert_eq!(cli.global.env.as_deref(), Some("staging"));
 
-        let Command::Deploy(args) = parse(&[
-            "oxa",
-            "deploy",
-            "--build",
-            "local",
-            "--registry",
-            "r.example:5000",
-            "--preview",
-            "feat/x",
-            "--wait",
-        ])
-        .unwrap()
-        .command
+        let Command::Deploy(args) =
+            parse(&["deploy", "--build", "local", "--registry", "r.example:5000", "--preview", "feat/x", "--wait"])
+                .unwrap()
+                .command
         else {
             panic!()
         };
         assert_eq!((args.build, args.platform.as_str()), (Some(BuildMode::Local), "linux/amd64"));
         assert_eq!(args.preview.as_deref(), Some("feat/x"));
         assert!(args.wait.wait);
-        assert!(parse(&["oxa", "deploy", "--build", "local", "--image", "x@sha256:aa"]).is_err());
-        assert!(parse(&["oxa", "deploy", "--registry", "r"]).is_err(), "--registry is for --build local");
-        assert!(parse(&["oxa", "deploy", "--build", "remote"]).is_err());
+        assert!(parse(&["deploy", "--build", "local", "--image", "x@sha256:aa"]).is_err());
+        assert!(parse(&["deploy", "--registry", "r"]).is_err(), "--registry is for --build local");
+        assert!(parse(&["deploy", "--build", "remote"]).is_err());
 
-        assert!(matches!(parse(&["oxa", "rollback"]).unwrap().command, Command::Rollback { to: None, .. }));
-        assert!(matches!(
-            parse(&["oxa", "rollback", "--to", "12"]).unwrap().command,
-            Command::Rollback { to: Some(_), .. }
-        ));
-        assert!(matches!(
-            parse(&["oxa", "promote", "12", "--to", "production"]).unwrap().command,
-            Command::Promote { .. }
-        ));
-        assert!(parse(&["oxa", "promote"]).is_err());
+        assert!(matches!(parse(&["rollback"]).unwrap().command, Command::Rollback { to: None, .. }));
+        assert!(matches!(parse(&["rollback", "--to", "12"]).unwrap().command, Command::Rollback { to: Some(_), .. }));
+        assert!(matches!(parse(&["promote", "12", "--to", "production"]).unwrap().command, Command::Promote { .. }));
+        assert!(parse(&["promote"]).is_err());
         for ok in [
-            &["oxa", "deployments", "list", "--status", "ready"][..],
-            &["oxa", "deployments", "show", "12"],
-            &["oxa", "deployments", "cancel", "12"],
-            &["oxa", "deployments", "wait", "12", "--timeout", "5m"],
-            &["oxa", "deployments", "logs", "12"],
-            &["oxa", "services", "list"],
-            &["oxa", "services", "show", "web"],
-            &["oxa", "services", "create", "jobs", "--kind", "worker", "--root", "jobs"],
-            &["oxa", "services", "update", "jobs", "--config", "{}"],
-            &["oxa", "services", "delete", "jobs", "--confirm", "jobs"],
-            &["oxa", "services", "remove", "jobs", "-y"],
-            &["oxa", "services", "restart"],
-            &["oxa", "services", "restart", "web", "api"],
+            &["deployments", "list", "--status", "ready"][..],
+            &["deployments", "show", "12"],
+            &["deployments", "cancel", "12"],
+            &["deployments", "wait", "12", "--timeout", "5m"],
+            &["deployments", "logs", "12"],
+            &["services", "list"],
+            &["services", "show", "web"],
+            &["services", "create", "jobs", "--kind", "worker", "--root", "jobs"],
+            &["services", "update", "jobs", "--config", "{}"],
+            &["services", "delete", "jobs", "--confirm", "jobs"],
+            &["services", "remove", "jobs", "-y"],
+            &["services", "restart"],
+            &["services", "restart", "web", "api"],
             &[
-                "oxa",
                 "services",
                 "scale",
                 "web",
@@ -1200,31 +1183,31 @@ mod tests {
                 "--public",
                 "false",
             ],
-            &["oxa", "cron", "runs", "nightly"],
-            &["oxa", "cron", "run", "nightly"],
-            &["oxa", "logs", "--service", "web", "--since", "10m", "--grep", "error", "-n", "50"],
-            &["oxa", "logs", "--follow", "--deployment", "12"],
-            &["oxa", "domains", "list"],
-            &["oxa", "domains", "add", "shop.example.com", "--service", "web"],
-            &["oxa", "domains", "show", "shop.example.com"],
-            &["oxa", "domains", "remove", "shop.example.com", "--yes"],
-            &["oxa", "migrations", "plan"],
-            &["oxa", "migrations", "apply", "--dir", "db/migrations", "--yes"],
-            &["oxa", "init", "--template", "nextjs", "shop"],
-            &["oxa", "init"],
-            &["oxa", "envs", "delete", "--branch", "feat/x", "--yes"],
+            &["cron", "runs", "nightly"],
+            &["cron", "run", "nightly"],
+            &["logs", "--service", "web", "--since", "10m", "--grep", "error", "-n", "50"],
+            &["logs", "--follow", "--deployment", "12"],
+            &["domains", "list"],
+            &["domains", "add", "shop.example.com", "--service", "web"],
+            &["domains", "show", "shop.example.com"],
+            &["domains", "remove", "shop.example.com", "--yes"],
+            &["migrations", "plan"],
+            &["migrations", "apply", "--dir", "db/migrations", "--yes"],
+            &["init", "--template", "nextjs", "shop"],
+            &["init"],
+            &["envs", "delete", "--branch", "feat/x", "--yes"],
         ] {
             assert!(parse(ok).is_ok(), "{ok:?}: {:?}", parse(ok).err().map(|e| e.to_string()));
         }
         for bad in [
-            &["oxa", "services", "scale", "web", "--replicas", "11"][..],
-            &["oxa", "services", "create", "jobs"],
-            &["oxa", "services", "create", "jobs", "--kind", "daemon"],
-            &["oxa", "logs", "--follow", "--until", "1m"],
-            &["oxa", "logs", "--stream", "all"],
-            &["oxa", "domains", "add", "shop.example.com"],
-            &["oxa", "envs", "delete"],
-            &["oxa", "envs", "delete", "pr-1", "--branch", "x"],
+            &["services", "scale", "web", "--replicas", "11"][..],
+            &["services", "create", "jobs"],
+            &["services", "create", "jobs", "--kind", "daemon"],
+            &["logs", "--follow", "--until", "1m"],
+            &["logs", "--stream", "all"],
+            &["domains", "add", "shop.example.com"],
+            &["envs", "delete"],
+            &["envs", "delete", "pr-1", "--branch", "x"],
         ] {
             assert!(parse(bad).is_err(), "{bad:?}");
         }

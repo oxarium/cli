@@ -107,12 +107,6 @@ pub struct Environment {
     /// Iteration 4: the branch a preview follows.
     #[serde(default)]
     pub git_branch: Option<String>,
-    /// Iteration 4: created by a deployment for a branch; removed automatically.
-    #[serde(default)]
-    pub auto_created: bool,
-    /// Iteration 4: the newest ready deployment.
-    #[serde(default)]
-    pub active_deployment_id: Option<String>,
     #[serde(default)]
     pub created_at: String,
 }
@@ -471,13 +465,6 @@ pub struct Service {
     pub kind: String,
     #[serde(default)]
     pub root: String,
-    /// `ServiceConfig`: shown as it is.
-    #[serde(default)]
-    pub config: Value,
-    #[serde(default)]
-    pub config_keys_from_file: Vec<String>,
-    #[serde(default)]
-    pub created_at: String,
     #[serde(default)]
     pub updated_at: String,
 }
@@ -493,8 +480,6 @@ pub struct ServiceResources {
 #[derive(Clone, Debug, Deserialize)]
 pub struct ServiceInstance {
     pub id: String,
-    #[serde(default)]
-    pub deployment_id: Option<String>,
     #[serde(default)]
     pub state: String,
     #[serde(default)]
@@ -532,8 +517,6 @@ pub struct ServiceRuntime {
     pub service_name: String,
     #[serde(default)]
     pub kind: String,
-    #[serde(default)]
-    pub runtime: Option<String>,
     #[serde(default)]
     pub tier: String,
     #[serde(default)]
@@ -605,8 +588,6 @@ pub struct DeploymentBuild {
     #[serde(default)]
     pub builder: Option<String>,
     #[serde(default)]
-    pub runtime: Option<String>,
-    #[serde(default)]
     pub image: Option<String>,
     #[serde(default)]
     pub image_bytes: Option<u64>,
@@ -614,8 +595,6 @@ pub struct DeploymentBuild {
     pub duration_ms: Option<u64>,
     #[serde(default)]
     pub reused: bool,
-    #[serde(default)]
-    pub strategy: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -709,8 +688,6 @@ pub struct Upload {
     pub headers: BTreeMap<String, String>,
     #[serde(default)]
     pub max_bytes: Option<u64>,
-    #[serde(default)]
-    pub expires_at: String,
 }
 
 impl std::fmt::Debug for Upload {
@@ -754,8 +731,6 @@ pub struct LogLine {
     pub stream: String,
     #[serde(default)]
     pub service_name: Option<String>,
-    #[serde(default)]
-    pub instance_id: Option<String>,
     #[serde(default)]
     pub deployment_id: Option<String>,
     #[serde(default)]
