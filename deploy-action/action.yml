@@ -1,0 +1,99 @@
+name: Oxarium deploy
+description: >
+  Build the repository with Docker on the runner, push the images to an Oxarium instance and
+  deploy them: pushes go to production, pull requests to a preview environment per branch.
+inputs:
+  api-url:
+    description: Base URL of the Oxarium API, e.g. https://api.oxarium.example.com
+    required: true
+  token:
+    description: >
+      An Oxarium API token (store it as a repository secret). Scopes: projects:read,
+      deployments:read, deployments:write; projects:write to delete previews when a pull
+      request closes.
+    required: true
+  project:
+    description: Project id, slug or name
+    required: true
+  workspace:
+    description: Workspace id or slug (only needed when the project is given by slug or name and the token sees several workspaces)
+    required: false
+    default: ''
+  directory:
+    description: Directory of the project (where oxarium.toml is), relative to the repository
+    required: false
+    default: '.'
+  environment:
+    description: Environment for pushes
+    required: false
+    default: production
+  registry:
+    description: Registry host of the instance (only when the instance does not announce it)
+    required: false
+    default: ''
+  oxa-path:
+    description: Path of an oxa binary already on the runner; otherwise oxa-download-url is used
+    required: false
+    default: ''
+  oxa-download-url:
+    description: URL of the static oxa binary for the runner (Linux x86-64). Required unless oxa-path is set or oxa is on PATH
+    required: false
+    default: ''
+  oxa-sha256:
+    description: SHA-256 of the file behind oxa-download-url (hex). Required with oxa-download-url
+    required: false
+    default: ''
+  wait-timeout:
+    description: How long to follow the deployment
+    required: false
+    default: 30m
+  comment:
+    description: 'Comment the preview URL on the pull request (github-token needs the permission pull-requests: write)'
+    required: false
+    default: 'true'
+  github-token:
+    description: Token used for the pull request comment
+    required: false
+    default: ${{ github.token }}
+outputs:
+  status:
+    description: ready, held (waiting for approval in Oxarium), deleted (preview removed) or skipped
+    value: ${{ steps.deploy.outputs.status }}
+  deployment-id:
+    description: Id of the deployment
+    value: ${{ steps.deploy.outputs.deployment-id }}
+  approval-id:
+    description: Id of the approval when the status is held
+    value: ${{ steps.deploy.outputs.approval-id }}
+  url:
+    description: Public URL of the web service (or of the first public service)
+    value: ${{ steps.deploy.outputs.url }}
+runs:
+  using: composite
+  steps:
+    - id: deploy
+      shell: bash
+      # Every input and event value reaches the script through the environment,
+      # never through text substituted into it.
+      env:
+        OXA_API_URL: ${{ inputs.api-url }}
+        OXA_TOKEN: ${{ inputs.token }}
+        OXA_REGISTRY: ${{ inputs.registry }}
+        INPUT_PROJECT: ${{ inputs.project }}
+        INPUT_WORKSPACE: ${{ inputs.workspace }}
+        INPUT_DIRECTORY: ${{ inputs.directory }}
+        INPUT_ENVIRONMENT: ${{ inputs.environment }}
+        INPUT_OXA_PATH: ${{ inputs.oxa-path }}
+        INPUT_OXA_DOWNLOAD_URL: ${{ inputs.oxa-download-url }}
+        INPUT_OXA_SHA256: ${{ inputs.oxa-sha256 }}
+        INPUT_WAIT_TIMEOUT: ${{ inputs.wait-timeout }}
+        INPUT_COMMENT: ${{ inputs.comment }}
+        GH_TOKEN: ${{ inputs.github-token }}
+        EVENT_NAME: ${{ github.event_name }}
+        EVENT_ACTION: ${{ github.event.action }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        PR_BRANCH: ${{ github.event.pull_request.head.ref }}
+        PR_SHA: ${{ github.event.pull_request.head.sha }}
+        PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: bash "$ACTION_PATH/deploy.sh"
