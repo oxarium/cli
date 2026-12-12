@@ -4,6 +4,7 @@
 public API as the dashboard (see `../contract/openapi.yaml`) with an API token, and
 `oxa mcp` exposes the same operations to Claude Code, Cursor and other MCP clients.
 Managed Postgres databases (`oxa db`, iteration 3) follow `../contract/database.md`.
+Deployments, services, logs, domains and migrations (iteration 4) follow `../contract/compute.md`.
 
 The binary name, environment variable prefix and config
 directory are defined once in `src/brand.rs` (and the `[[bin]]` name in `Cargo.toml`).
@@ -82,6 +83,8 @@ oxa approvals wait ID [--timeout 10m] [--interval 3s]   # exit 0 approved, 11 re
 oxa audit list [--action PREFIX] [--actor-type account|token|system] [--project P] [--limit N | --all]
 oxa members list                                      # tokens need the members:read scope
 oxa db ...                                            # managed Postgres, see "Databases" below
+oxa deploy | deployments | promote | rollback | services | cron | logs | domains | migrations | init
+                                                      # see "Deploy" below
 ```
 
 Values are never echoed, logged or printed; `vars set` reads stdin with one trailing newline
@@ -283,6 +286,50 @@ environment's database: `info`, `schema`, `backups`, `extensions`, read-only `qu
 refused before anything is sent. (`--workspace` keeps its meaning, the workspace selector, so
 `oxa db --workspace acme --workspace-db tunnel` opens a tunnel to acme's Workspace DB.)
 
+## Deploy
+
+Every service of a deployment is an image pinned by digest. `oxa deploy` creates the deployment
+and, on a terminal or with `--wait`, follows it until it is ready, failed or held.
+
+```sh
+oxa init [--template nextjs|vite-hono] [DIR] [--force]   # starter files; calls no API
+oxa deploy --image web=registry/repo@sha256:…            # images built elsewhere (CI); repeat per service
+oxa deploy --build local [--registry HOST] [--platform linux/amd64]   # docker build + push here
+oxa deploy                                               # upload the source; the instance builds it
+oxa deploy --preview BRANCH                              # the branch's preview environment
+oxa deployments list [--status S] | show N | cancel N | wait N | logs N
+oxa rollback [--to N]                                    # the previous ready deployment; one command
+oxa promote N [--to ENV]                                 # the same images in another environment
+oxa services list [--definitions] | show NAME | restart [NAME...]
+oxa services scale NAME [--replicas N] [--cpu 500m] [--memory 512Mi] [--sleep-after 5m|never] [--public BOOL]
+oxa services create NAME --kind web|api|worker|cron | update NAME | remove NAME | delete NAME
+oxa cron runs NAME | run NAME
+oxa logs [--service S] [--deployment N] [--stream stderr] [--since 10m] [--grep TEXT] [-n 200] [--follow]
+oxa domains list | add HOST --service S [--redirect-to HOST] | show HOST | verify HOST | remove HOST
+oxa migrations plan | apply [--dir PATH] [--yes] | list
+```
+
+- **Images.** A tag without a digest is refused before anything is sent: a tag can move
+  between the plan a human approves and the release. `--build local` runs `docker build`,
+  logs in to the instance's registry with a throw-away `DOCKER_CONFIG` (the token goes to
+  `docker login` on stdin and is redacted from docker's output), pushes and deploys the digest
+  the registry reports. It is the default path for a small server: an instance without
+  builders answers plain `oxa deploy` with a pointer to `--build local` and `--image`.
+- **Source upload.** `.gitignore` and `.oxaignore` are applied; the archive goes straight to
+  object storage. The presigned URL is never printed, and the API token is not sent to it.
+- **`oxarium.toml` and migrations.** With images, the file and the `.sql` files of
+  `[database] migrations` travel in the request, because the instance never sees the repository.
+- **Approval.** A token deploying to production gets its deployment built and planned, then
+  held: `oxa deploy` prints the plan (images, pending migrations, destructive statements
+  marked) and the approval id, and exits **10**. Nothing is released; it goes on by itself once
+  a human approves. `deployments wait N` follows it (exit 0 ready, 11 rejected, 12 expired).
+  `services scale`, `services remove`, `cron run` and `migrations apply` on production are held
+  the same way (exit 10). `rollback` never needs approval and never undoes a migration.
+- **Human-only.** Adding or removing a production domain and deleting a service definition
+  answer `403` to a token.
+- `init` writes only inside the directory it is given: existing files are kept unless
+  `--force`, and it never writes through a symbolic link.
+
 ## MCP server
 
 `oxa mcp` runs an MCP server on stdio. It uses the same token as the CLI (`OXA_TOKEN` /
@@ -351,12 +398,25 @@ Empty variables fall back to `oxa login`'s stored credentials.
 | `db_backups` | Backups and the restore window | read-only |
 | `db_query` | One SQL statement; read-only unless `write: true`; `approval_id` for the retry | destructive |
 | `db_restore` | Restore in place to a time or backup; needs `confirm_ref` (the database ref) | destructive |
+| `deploy_create` | Deploy images by digest, or upload a directory's source; `wait_seconds` up to 120 | destructive |
+| `deploy_status` | A deployment with its builds and plan; `held_for_approval` when it waits | read-only |
+| `deploy_list` | Deployments of an environment (paged) | read-only |
+| `deploy_cancel` | Cancel before the release starts | destructive, idempotent |
+| `deploy_rollback` | Return to an earlier ready deployment (never undoes a migration) | destructive |
+| `deploy_promote` | Release a ready deployment to another environment | destructive |
+| `services_list` | What an environment runs: status, URL, replicas, resources, instances | read-only |
+| `services_update` | Replicas, CPU, memory, sleep, public access | destructive, idempotent |
+| `logs_query` | Recent runtime log lines (at most 500, long lines cut), marked as data | read-only |
+| `domains_list` | Hostnames with state and the DNS records they need | read-only |
+| `db_migration_plan` | Pending migration files and destructive statements | read-only |
+| `db_migration_apply` | Apply pending files; a destructive plan needs `allow_destructive` | destructive, idempotent |
 
 Every mutating tool takes an optional `reason`. `project` and `environment` accept an id,
 slug or name and default to the link. Results are structured JSON; errors come back as tool
 results with `isError: true` and an `{"error": {...problem...}}` object. A production change
 returns `{"status": "held_for_approval", "applied": false, "approval_id": ..., "message": ...}`
-so the agent can tell its user what to approve. Variable values and the token are never part
+so the agent can tell its user what to approve. A deployment that waits for approval answers
+the same status with its `plan`; it is released when approved, so it is never created again. Variable values and the token are never part
 of any result.
 
 `db_query` returns at most 100 rows by default (`max_rows` up to 1000), values longer than 2000
