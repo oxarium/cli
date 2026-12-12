@@ -51,6 +51,32 @@ impl ApiUrl {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// A presigned upload URL from the API: `https`, or `http` to loopback
+    /// (the development object store). Unlike the API URL it carries a query.
+    pub fn parse_upload(input: &str) -> Result<Self> {
+        let invalid = |why: &str| Error::invalid_response(format!("the API returned an unusable upload URL: {why}"));
+        let (scheme, rest) = input.split_once("://").ok_or_else(|| invalid("no scheme"))?;
+        let scheme = scheme.to_ascii_lowercase();
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        if authority.contains('@') || input.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            return Err(invalid("credentials or control characters in the URL"));
+        }
+        let host = host_of(authority).ok_or_else(|| invalid("missing or malformed host"))?;
+        let allow_insecure = brand::env_value("ALLOW_INSECURE_HTTP").is_some_and(|v| v == "1");
+        match scheme.as_str() {
+            "https" => {}
+            "http" if allow_insecure || is_loopback(host) => {}
+            "http" => return Err(invalid("plain http to a host that is not loopback")),
+            _ => return Err(invalid("scheme must be https")),
+        }
+        Ok(Self(format!("{scheme}://{authority}")))
+    }
+
+    /// `host[:port]`.
+    pub fn host(&self) -> &str {
+        self.0.split_once("://").map_or("", |(_, rest)| rest.split('/').next().unwrap_or(""))
+    }
 }
 
 impl std::fmt::Display for ApiUrl {
@@ -179,6 +205,23 @@ mod tests {
             "https://[::1",
         ] {
             assert!(ApiUrl::parse_with(bad, false).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn upload_urls() {
+        let ok = ApiUrl::parse_upload("https://bucket.r2.example.com/sources/a.tar.zst?X-Amz-Signature=abc").unwrap();
+        assert_eq!(ok.host(), "bucket.r2.example.com");
+        assert_eq!(ApiUrl::parse_upload("http://127.0.0.1:9490/b/k?sig=1").unwrap().host(), "127.0.0.1:9490");
+        for bad in [
+            "http://s3.example.com/b/k",
+            "ftp://s3.example.com/k",
+            "https://user:pw@s3.example.com/k",
+            "https:///k",
+            "s3.example.com/k",
+            "https://s3.example.com/k\r\nx: y",
+        ] {
+            assert!(ApiUrl::parse_upload(bad).is_err(), "{bad}");
         }
     }
 

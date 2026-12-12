@@ -9,7 +9,10 @@
 //!   retried: on production they create approval requests, so repeating them is
 //!   not free of side effects.
 
+use std::collections::BTreeMap;
 use std::fmt;
+use std::fs::File;
+use std::io::Read;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
@@ -26,6 +29,12 @@ const MAX_RETRIES: u32 = 3;
 const BASE_BACKOFF: Duration = Duration::from_millis(300);
 /// A `Retry-After` longer than this is not waited for; the 429/503 is returned.
 const MAX_RETRY_AFTER_SECS: u64 = 20;
+/// The source archive goes to object storage; 100 MiB on a slow uplink takes a while.
+const UPLOAD_TIMEOUT: Duration = Duration::from_secs(1800);
+/// The live tail pings every 15 s: this long without a byte means the connection is dead.
+const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(45);
+/// How much of an error body from object storage (XML) is kept for the message.
+const STORAGE_ERROR_BYTES: u64 = 4096;
 /// The contract's limit for `X-Change-Reason`.
 pub const MAX_REASON_CHARS: usize = 500;
 
@@ -230,6 +239,113 @@ impl Client {
             None => self.agent.run(self.with_timeout(builder.body(())?, extra.timeout))?,
         };
         RawResponse::read(response)
+    }
+
+    /// Opens `GET path` as a stream (Server-Sent Events). There is no overall
+    /// timeout; a read fails after [`STREAM_IDLE_TIMEOUT`] of silence. Non-2xx
+    /// answers become [`Error::Api`].
+    pub fn open_stream(&self, path_and_query: &str) -> Result<Box<dyn Read>> {
+        let url = format!("{}{path_and_query}", self.base);
+        let request = http::Request::builder()
+            .method(http::Method::GET)
+            .uri(&url)
+            .header(http::header::AUTHORIZATION, self.authorization.clone())
+            .header(http::header::ACCEPT, "text/event-stream")
+            .body(())
+            .map_err(|e| Error::config(format!("invalid request URL: {e}")))?;
+        let request = self
+            .agent
+            .configure_request(request)
+            .timeout_global(None)
+            .timeout_recv_response(Some(REQUEST_TIMEOUT))
+            .timeout_per_read(Some(STREAM_IDLE_TIMEOUT))
+            .build();
+        let mut response = self.agent.run(request).map_err(|e| map_transport_error(&e, &url))?;
+        let status = response.status().as_u16();
+        if (200..300).contains(&status) {
+            return Ok(Box::new(response.into_body().into_reader()));
+        }
+        let retry_after =
+            response.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse().ok());
+        let body = response.body_mut().with_config().limit(MAX_BODY_BYTES).read_to_vec().unwrap_or_default();
+        Err(Error::from_response(status, serde_json::from_slice(&body).ok(), retry_after))
+    }
+
+    /// `GET path` with HTTP Basic (`username`, the API token as the password)
+    /// instead of the bearer header: the registry token service
+    /// (`/v1/registry/token`), which docker and BuildKit call the same way.
+    pub fn get_basic(&self, path_and_query: &str, username: &str) -> Result<Response> {
+        use base64::Engine as _;
+        let url = format!("{}{path_and_query}", self.base);
+        let credentials =
+            base64::engine::general_purpose::STANDARD.encode(format!("{username}:{}", self.token.expose()));
+        let mut authorization = HeaderValue::try_from(format!("Basic {credentials}"))
+            .map_err(|_| Error::config("the API token cannot be sent as HTTP Basic credentials"))?;
+        authorization.set_sensitive(true);
+        let request = http::Request::builder()
+            .method(http::Method::GET)
+            .uri(&url)
+            .header(http::header::AUTHORIZATION, authorization)
+            .header(http::header::ACCEPT, "application/json")
+            .body(())
+            .map_err(|e| Error::config(format!("invalid request URL: {e}")))?;
+        let raw = self.agent.run(request).and_then(RawResponse::read).map_err(|e| map_transport_error(&e, &url))?;
+        into_response(raw)
+    }
+
+    /// The API token, for `docker login --password-stdin` only.
+    pub fn token(&self) -> &Secret {
+        &self.token
+    }
+
+    /// `PUT`s a file to a presigned object-storage URL with the headers the API
+    /// asked for. The bearer token is **not** sent: the URL is another host and
+    /// carries its own signature. `https` only, or `http` to loopback.
+    pub fn put_presigned(&self, url: &str, headers: &BTreeMap<String, String>, file: File) -> Result<()> {
+        let target = ApiUrl::parse_upload(url)?;
+        let host = target.host().to_owned();
+        let mut builder = http::Request::builder().method(http::Method::PUT).uri(url);
+        for (name, value) in headers {
+            if name.eq_ignore_ascii_case("authorization") || name.eq_ignore_ascii_case("host") {
+                continue;
+            }
+            let value = HeaderValue::try_from(value.as_str())
+                .map_err(|_| Error::invalid_response(format!("the upload header {name:?} has an invalid value")))?;
+            builder = builder.header(name.as_str(), value);
+        }
+        let request = builder
+            .body(file)
+            .map_err(|_| Error::invalid_response("the API returned an invalid upload URL or header name"))?;
+        let request = self
+            .agent
+            .configure_request(request)
+            .timeout_global(Some(UPLOAD_TIMEOUT))
+            .timeout_per_write(Some(REQUEST_TIMEOUT))
+            .build();
+        let mut response = self.agent.run(request).map_err(|e| map_transport_error(&e, &format!("https://{host}/")))?;
+        let status = response.status().as_u16();
+        if (200..300).contains(&status) {
+            return Ok(());
+        }
+        let body = response.body_mut().with_config().limit(STORAGE_ERROR_BYTES).read_to_vec().unwrap_or_default();
+        let text = String::from_utf8_lossy(&body);
+        if status == 413 || text.contains("EntityTooLarge") {
+            // The contract's `413 source_too_large` comes from storage, as XML.
+            return Err(Error::from_response(
+                413,
+                Some(serde_json::json!({
+                    "type": "about:blank", "title": "Payload Too Large", "status": 413, "code": "source_too_large",
+                    "detail": "The source archive is larger than the storage accepts.",
+                })),
+                None,
+            ));
+        }
+        Err(Error::client(
+            ClientCode::Network,
+            format!(
+                "object storage at {host} refused the source archive (HTTP {status}); the upload URL may have expired"
+            ),
+        ))
     }
 
     fn with_timeout<B: ureq::AsSendBody>(

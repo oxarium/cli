@@ -22,6 +22,13 @@ pub const LINK_DIR: &str = ".oxa";
 /// Prefix of API tokens issued by the control plane.
 pub const TOKEN_PREFIX: &str = "oxt_";
 
+/// User name of the registry's token service; the password is the API token.
+pub const REGISTRY_USER: &str = "oxa";
+/// The repository's deploy configuration file.
+pub const CONFIG_FILE: &str = "oxarium.toml";
+/// Ignore file applied to source uploads, next to `.gitignore`.
+pub const IGNORE_FILE: &str = ".oxaignore";
+
 /// API base URL used when none is configured. There is no hosted instance yet.
 pub const DEFAULT_API_URL: Option<&str> = None;
 

@@ -131,6 +131,7 @@ mod tests {
             workspace_id: "w".into(),
             name: name.into(),
             slug: slug.into(),
+            project_ref: None,
             created_at: String::new(),
             updated_at: String::new(),
         }

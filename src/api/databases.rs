@@ -95,13 +95,13 @@ fn db_path(database_id: &str, rest: &str) -> Result<String> {
     Ok(format!("/v1/databases/{}{rest}", id_segment("database", database_id)?))
 }
 
-fn parse<T: serde::de::DeserializeOwned>(response: Response) -> Result<Json<T>> {
+pub(super) fn parse<T: serde::de::DeserializeOwned>(response: Response) -> Result<Json<T>> {
     Json::parse(response.body.ok_or_else(|| Error::invalid_response("empty response body"))?)
 }
 
 impl Client {
     /// A change that may be held: `202` with an approval, otherwise the response.
-    fn change_with(
+    pub(super) fn change_with(
         &self,
         method: Method,
         path: &str,
@@ -116,7 +116,7 @@ impl Client {
         Ok(Change::Applied(response))
     }
 
-    fn change_json<T: serde::de::DeserializeOwned>(
+    pub(super) fn change_json<T: serde::de::DeserializeOwned>(
         &self,
         method: Method,
         path: &str,
@@ -129,7 +129,7 @@ impl Client {
         })
     }
 
-    fn change_empty(
+    pub(super) fn change_empty(
         &self,
         method: Method,
         path: &str,

@@ -11,6 +11,7 @@ mod cli;
 mod commands;
 mod config;
 mod context;
+mod deploy;
 mod dotenv;
 mod error;
 mod identity;
@@ -18,6 +19,7 @@ mod mcp;
 mod output;
 mod prompt;
 mod sanitize;
+mod templates;
 mod timeutil;
 mod tls;
 

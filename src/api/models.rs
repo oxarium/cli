@@ -88,6 +88,9 @@ pub struct Project {
     pub workspace_id: String,
     pub name: String,
     pub slug: String,
+    /// Iteration 4: immutable; names hostnames and registry repositories.
+    #[serde(rename = "ref", default)]
+    pub project_ref: Option<String>,
     #[serde(default)]
     pub created_at: String,
     #[serde(default)]
@@ -101,6 +104,15 @@ pub struct Environment {
     pub kind: String,
     #[serde(default)]
     pub variables_count: i64,
+    /// Iteration 4: the branch a preview follows.
+    #[serde(default)]
+    pub git_branch: Option<String>,
+    /// Iteration 4: created by a deployment for a branch; removed automatically.
+    #[serde(default)]
+    pub auto_created: bool,
+    /// Iteration 4: the newest ready deployment.
+    #[serde(default)]
+    pub active_deployment_id: Option<String>,
     #[serde(default)]
     pub created_at: String,
 }
@@ -134,19 +146,34 @@ pub struct ApprovalResource {
     pub database_id: Option<String>,
     #[serde(default)]
     pub database_ref: Option<String>,
-    /// `database.*` only: what will happen (at most 300 characters).
+    /// `deployment.release` only.
+    #[serde(default)]
+    pub deployment_id: Option<String>,
+    /// `service.*` only.
+    #[serde(default)]
+    pub service_id: Option<String>,
+    /// `database.*`, `deployment.*` and `service.*`: what will happen (at most 300 characters).
     #[serde(default)]
     pub detail: Option<String>,
 }
 
 impl ApprovalResource {
-    /// What the approval is about: the variable key or the database ref.
+    /// What the approval is about: the variable key, the database ref, the
+    /// deployment or the service.
     pub fn subject(&self) -> String {
-        match (&self.key, &self.database_ref, &self.database_id) {
-            (Some(key), _, _) => key.clone(),
-            (None, Some(r), _) | (None, None, Some(r)) => format!("database {r}"),
-            (None, None, None) => String::new(),
+        if let Some(key) = &self.key {
+            return key.clone();
         }
+        if let Some(r) = self.database_ref.as_ref().or(self.database_id.as_ref()) {
+            return format!("database {r}");
+        }
+        if let Some(id) = &self.deployment_id {
+            return format!("deployment {id}");
+        }
+        if let Some(id) = &self.service_id {
+            return format!("service {id}");
+        }
+        String::new()
     }
 }
 
@@ -416,6 +443,374 @@ pub struct WorkspaceDatabaseAccess {
     pub grants: Vec<WorkspaceDatabaseGrant>,
 }
 
+// ---------------------------------------------------------------- compute and deploy (iteration 4)
+
+/// `GET /v1/meta`.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Meta {
+    pub version: String,
+    pub features: Vec<String>,
+    /// Host of the instance's image registry (`REGISTRY_HOST`). Not in the
+    /// contract yet: read when the server sends it.
+    pub registry_host: Option<String>,
+}
+
+impl Meta {
+    pub fn has(&self, feature: &str) -> bool {
+        self.features.iter().any(|f| f == feature)
+    }
+}
+
+/// A service definition (project level).
+#[derive(Clone, Debug, Deserialize)]
+pub struct Service {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub root: String,
+    /// `ServiceConfig`: shown as it is.
+    #[serde(default)]
+    pub config: Value,
+    #[serde(default)]
+    pub config_keys_from_file: Vec<String>,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct ServiceResources {
+    pub cpu_millis: u64,
+    pub memory_bytes: u64,
+}
+
+/// Tenant view of an instance (no node or address).
+#[derive(Clone, Debug, Deserialize)]
+pub struct ServiceInstance {
+    pub id: String,
+    #[serde(default)]
+    pub deployment_id: Option<String>,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub healthy: Option<bool>,
+    #[serde(default)]
+    pub restarts: i64,
+    #[serde(default)]
+    pub started_at: Option<String>,
+    #[serde(default)]
+    pub memory_bytes: Option<u64>,
+    #[serde(default)]
+    pub last_exit: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct CronRun {
+    #[serde(default)]
+    pub scheduled_for: String,
+    #[serde(default)]
+    pub started_at: Option<String>,
+    #[serde(default)]
+    pub finished_at: Option<String>,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub exit_code: Option<i64>,
+    #[serde(default)]
+    pub trigger: String,
+}
+
+/// What one environment runs of one service.
+#[derive(Clone, Debug, Deserialize)]
+pub struct ServiceRuntime {
+    pub service_id: String,
+    pub service_name: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub runtime: Option<String>,
+    #[serde(default)]
+    pub tier: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub status_message: Option<String>,
+    #[serde(default)]
+    pub deployment_id: Option<String>,
+    #[serde(default)]
+    pub image: Option<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub internal_host: Option<String>,
+    #[serde(default)]
+    pub replicas: u32,
+    #[serde(default)]
+    pub resources: ServiceResources,
+    #[serde(default)]
+    pub sleep_after_s: Option<u64>,
+    #[serde(default)]
+    pub public: bool,
+    #[serde(default)]
+    pub config_stale: bool,
+    #[serde(default)]
+    pub instances: Vec<ServiceInstance>,
+    #[serde(default)]
+    pub last_request_at: Option<String>,
+    #[serde(default)]
+    pub schedule: Option<String>,
+    #[serde(default)]
+    pub next_run_at: Option<String>,
+    #[serde(default)]
+    pub last_run: Option<CronRun>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct DeploymentSource {
+    /// `git`, `upload`, `images` or `deployment`.
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// `deployment`: the one whose images are reused.
+    pub deployment_id: Option<String>,
+    /// `deployment`: `promote`, `rollback` or `restart`.
+    #[serde(rename = "kind")]
+    pub reuse: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct DeploymentGit {
+    pub repository: Option<String>,
+    pub sha: Option<String>,
+    pub branch: Option<String>,
+    pub message: Option<String>,
+    pub author: Option<String>,
+    pub pull_request: Option<u64>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct DeploymentBuild {
+    #[serde(default)]
+    pub service_name: String,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub location: String,
+    #[serde(default)]
+    pub builder: Option<String>,
+    #[serde(default)]
+    pub runtime: Option<String>,
+    #[serde(default)]
+    pub image: Option<String>,
+    #[serde(default)]
+    pub image_bytes: Option<u64>,
+    #[serde(default)]
+    pub duration_ms: Option<u64>,
+    #[serde(default)]
+    pub reused: bool,
+    #[serde(default)]
+    pub strategy: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct MigrationFinding {
+    #[serde(default)]
+    pub line: u64,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub statement: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct PlannedMigration {
+    pub name: String,
+    #[serde(default)]
+    pub destructive: bool,
+    #[serde(default = "yes")]
+    pub transactional: bool,
+    #[serde(default)]
+    pub findings: Vec<MigrationFinding>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// Which migration files are pending and which statements are destructive.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct MigrationPlan {
+    /// `None`: the environment has no database, so nothing will run.
+    pub database_id: Option<String>,
+    pub pending: Vec<PlannedMigration>,
+    pub applied_count: u64,
+    pub destructive: bool,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct ReleaseCommand {
+    #[serde(default)]
+    pub command: String,
+    #[serde(default)]
+    pub service_name: String,
+    #[serde(default)]
+    pub state: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Deployment {
+    pub id: String,
+    #[serde(default)]
+    pub number: u64,
+    #[serde(default)]
+    pub environment_id: String,
+    pub status: String,
+    #[serde(default)]
+    pub status_message: Option<String>,
+    #[serde(default)]
+    pub status_detail: Option<String>,
+    #[serde(default)]
+    pub source: DeploymentSource,
+    #[serde(default)]
+    pub trigger: String,
+    #[serde(default)]
+    pub git: Option<DeploymentGit>,
+    #[serde(default)]
+    pub builds: Vec<DeploymentBuild>,
+    /// The plan; `None` until the deployment is planned.
+    #[serde(default)]
+    pub migrations: Option<MigrationPlan>,
+    #[serde(default)]
+    pub release_command: Option<ReleaseCommand>,
+    #[serde(default)]
+    pub approval_id: Option<String>,
+    #[serde(default)]
+    pub schema_newer: bool,
+    #[serde(default)]
+    pub created_by: Option<Actor>,
+    #[serde(default)]
+    pub created_at: String,
+    #[serde(default)]
+    pub finished_at: Option<String>,
+}
+
+/// Where to `PUT` the source archive of an upload deployment.
+#[derive(Clone, Deserialize)]
+pub struct Upload {
+    pub url: String,
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+    #[serde(default)]
+    pub max_bytes: Option<u64>,
+    #[serde(default)]
+    pub expires_at: String,
+}
+
+impl std::fmt::Debug for Upload {
+    /// The URL is presigned: whoever has it can write the archive.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Upload").field("url", &"[redacted]").field("max_bytes", &self.max_bytes).finish_non_exhaustive()
+    }
+}
+
+/// `201` of `POST /v1/environments/{id}/deployments`.
+#[derive(Clone, Debug, Deserialize)]
+pub struct DeploymentCreated {
+    #[serde(flatten)]
+    pub deployment: Deployment,
+    #[serde(default)]
+    pub upload: Option<Upload>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct MigrationResult {
+    #[serde(default)]
+    pub applied: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct AppliedMigration {
+    pub name: String,
+    #[serde(default)]
+    pub sha256: String,
+    #[serde(default)]
+    pub applied_at: String,
+    #[serde(default)]
+    pub deployment_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct LogLine {
+    #[serde(default)]
+    pub ts: String,
+    #[serde(default)]
+    pub stream: String,
+    #[serde(default)]
+    pub service_name: Option<String>,
+    #[serde(default)]
+    pub instance_id: Option<String>,
+    #[serde(default)]
+    pub deployment_id: Option<String>,
+    #[serde(default)]
+    pub line: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct LogPage {
+    pub data: Vec<LogLine>,
+    #[serde(default)]
+    pub next_cursor: Option<String>,
+    /// `false` when the scan budget ended before the whole time range was read.
+    #[serde(default = "yes")]
+    pub complete: bool,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct DnsRecord {
+    #[serde(rename = "type", default)]
+    pub kind: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub value: String,
+    #[serde(default)]
+    pub purpose: String,
+    #[serde(default)]
+    pub found: bool,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Domain {
+    pub id: String,
+    #[serde(default)]
+    pub service_id: String,
+    pub hostname: String,
+    /// `default` (generated, cannot be deleted) or `custom`.
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub status_message: Option<String>,
+    #[serde(default)]
+    pub redirect_to: Option<String>,
+    #[serde(default)]
+    pub dns_records: Vec<DnsRecord>,
+    #[serde(default)]
+    pub certificate_expires_at: Option<String>,
+    #[serde(default)]
+    pub checked_at: Option<String>,
+    #[serde(default)]
+    pub created_at: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -493,5 +888,66 @@ mod tests {
     fn page_without_cursor_field() {
         let page: Page<Project> = serde_json::from_value(json!({"data": []})).unwrap_or_else(|e| panic!("{e}"));
         assert!(page.next_cursor.is_none());
+    }
+
+    #[test]
+    fn deployment_parses_contract_shape() {
+        let raw = json!({
+            "id": "d", "number": 12, "project_id": "p", "environment_id": "e", "status": "awaiting_approval",
+            "status_message": null, "status_detail": null,
+            "source": {"type": "deployment", "deployment_id": "d0", "kind": "promote"},
+            "trigger": "api", "git": {"repository": "acme/shop", "sha": null, "branch": "main",
+                                      "message": null, "author": null, "pull_request": 7},
+            "builds": [{"service_id": "s", "service_name": "web", "state": "succeeded", "location": "external",
+                        "builder": "nextjs", "runtime": "container", "start": null,
+                        "image": "r/p/web@sha256:aa", "image_bytes": 1048576, "duration_ms": 42000,
+                        "reused": true, "strategy": null}],
+            "migrations": {"database_id": "db", "applied_count": 3, "destructive": true, "pending": [
+                {"name": "0004_drop.sql", "sha256": "x", "destructive": true, "transactional": false,
+                 "findings": [{"line": 3, "kind": "drop", "statement": "DROP TABLE legacy"}]}]},
+            "release_command": {"command": "npx prisma migrate deploy", "service_name": "api", "state": "pending"},
+            "approval_id": "a", "schema_newer": false, "created_by": {"type": "token", "name": "ci"},
+            "created_at": "2026-12-12T09:00:00Z", "started_at": null, "finished_at": null,
+            "upload": {"url": "https://s3.example/put?sig=secret", "headers": {"content-type": "application/zstd"},
+                       "max_bytes": 104857600, "expires_at": "2026-12-12T09:15:00Z"}
+        });
+        let created: DeploymentCreated = serde_json::from_value(raw).unwrap_or_else(|e| panic!("{e}"));
+        let d = &created.deployment;
+        assert_eq!((d.number, d.source.kind.as_str(), d.source.reuse.as_deref()), (12, "deployment", Some("promote")));
+        assert_eq!(d.git.as_ref().and_then(|g| g.pull_request), Some(7));
+        assert!(d.builds[0].reused);
+        let plan = d.migrations.as_ref().unwrap();
+        assert!(plan.destructive && !plan.pending[0].transactional);
+        assert_eq!(plan.pending[0].findings[0].line, 3);
+        let upload = created.upload.unwrap();
+        assert_eq!(upload.max_bytes, Some(104_857_600));
+        assert!(!format!("{upload:?}").contains("sig=secret"), "the presigned URL is not logged");
+    }
+
+    #[test]
+    fn approval_subjects_for_compute() {
+        let resource = |extra: Value| -> ApprovalResource {
+            let mut raw = json!({"project_id": "p", "project_name": "shop", "environment_id": "e",
+                                 "environment_name": "production", "environment_kind": "production"});
+            raw.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            serde_json::from_value(raw).unwrap()
+        };
+        assert_eq!(resource(json!({"deployment_id": "d1"})).subject(), "deployment d1");
+        assert_eq!(resource(json!({"service_id": "s1", "detail": "replicas 1 -> 3"})).subject(), "service s1");
+        assert_eq!(resource(json!({"database_id": "db", "database_ref": "k3x9"})).subject(), "database k3x9");
+    }
+
+    #[test]
+    fn runtime_and_meta_defaults() {
+        let rt: ServiceRuntime =
+            serde_json::from_value(json!({"service_id": "s", "service_name": "web"})).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!((rt.replicas, rt.sleep_after_s, rt.url), (0, None, None));
+        let meta: Meta = serde_json::from_value(json!({"version": "1", "setup_required": false,
+            "features": ["projects", "compute"]}))
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert!(meta.has("compute") && !meta.has("builds") && meta.registry_host.is_none());
+        let page: LogPage = serde_json::from_value(json!({"data": [{"ts": "t", "stream": "stdout", "line": "x"}]}))
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert!(page.complete && page.next_cursor.is_none());
     }
 }

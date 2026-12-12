@@ -1,10 +1,11 @@
-//! Client for the control plane API (`contract/openapi.yaml`, iterations 1–3).
+//! Client for the control plane API (`contract/openapi.yaml`, iterations 1–4).
 //!
 //! One method per endpoint a token may call. Each returns the typed value and
 //! the raw JSON (`--json` prints the latter unchanged). Changes that the API
 //! may hold for approval return [`Change`].
 
 mod client;
+pub mod compute;
 pub mod databases;
 pub mod models;
 pub mod url;
