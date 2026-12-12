@@ -702,7 +702,7 @@ fn mcp_end_to_end() {
     assert!(info["instructions"].as_str().unwrap().contains("held_for_approval"));
 
     let tools = mcp.request("tools/list", json!({}))["result"]["tools"].as_array().unwrap().clone();
-    assert_eq!(tools.len(), 17);
+    assert_eq!(tools.len(), 29);
     let annotation = |tool: &str, hint: &str| {
         tools.iter().find(|t| t["name"] == tool).unwrap_or_else(|| panic!("{tool}"))["annotations"][hint].clone()
     };

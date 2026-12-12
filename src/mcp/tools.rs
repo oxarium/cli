@@ -29,15 +29,25 @@ impl Backend {
         Self { client, linked }
     }
 
-    fn client(&self) -> Result<&Client> {
+    pub(super) fn client(&self) -> Result<&Client> {
         self.client.as_ref().map(|(_, c)| c).map_err(Clone::clone)
     }
 
-    fn resolver(&self) -> Result<Resolver<'_>> {
+    pub(super) fn resolver(&self) -> Result<Resolver<'_>> {
         Ok(Resolver::new(self.client()?, self.linked.as_ref().map(|l| &l.link)))
     }
 
-    fn project(&self, selector: Option<&str>) -> Result<ProjectRef> {
+    /// The directory that holds the link (`.oxa/`), if there is one.
+    pub(super) fn linked_dir(&self) -> Option<std::path::PathBuf> {
+        let linked = self.linked.as_ref()?;
+        linked.path.parent().and_then(std::path::Path::parent).map(std::path::Path::to_owned)
+    }
+
+    pub(super) fn environment_database(&self, project: Option<&str>, environment: &str) -> Result<Json<Database>> {
+        self.database(project, environment)
+    }
+
+    pub(super) fn project(&self, selector: Option<&str>) -> Result<ProjectRef> {
         self.resolver()?.project(selector, None)
     }
 
