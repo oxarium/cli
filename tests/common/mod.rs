@@ -250,7 +250,11 @@ pub struct Mock {
 impl Mock {
     /// Serves `responses` in order (status, extra headers, body), then 500s.
     pub fn start(responses: Vec<Reply>) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        Self::on(TcpListener::bind("127.0.0.1:0").unwrap(), responses)
+    }
+
+    /// The same on a listener the caller bound (its address is part of a reply).
+    pub fn on(listener: TcpListener, responses: Vec<Reply>) -> Self {
         let url = format!("http://{}", listener.local_addr().unwrap());
         let requests = Arc::new(Mutex::new(Vec::new()));
         let recorded = Arc::clone(&requests);
