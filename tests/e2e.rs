@@ -679,6 +679,349 @@ fn cli_database_production_approvals() {
 
 // ---------------------------------------------------------------- MCP
 
+// ---------------------------------------------------------------- compute (iteration 4)
+
+/// What the compute scenarios need: the `compute` feature in `/v1/meta`, a
+/// token with the deployment scopes, and an image the instance's nodes can
+/// pull, pinned by digest, in `OXA_E2E_IMAGE` (`OXA_E2E_IMAGE_2` for the
+/// second deployment; the same image otherwise). The image must serve HTTP on
+/// `$PORT`. `None` skips the scenarios.
+struct Compute {
+    token: String,
+    image: String,
+    image_2: String,
+    features: Vec<String>,
+}
+
+fn compute(boot: &Boot) -> Option<&'static Compute> {
+    static COMPUTE: OnceLock<Option<Compute>> = OnceLock::new();
+    COMPUTE
+        .get_or_init(|| {
+            let (status, _, meta) = http("GET", &format!("{}/v1/meta", boot.api), None, &boot.human.origin, None);
+            let features: Vec<String> = meta["features"]
+                .as_array()
+                .map(|f| f.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+                .unwrap_or_default();
+            if status != 200 || !features.iter().any(|f| f == "compute") {
+                eprintln!("skipped: the backend does not list the `compute` feature in /v1/meta");
+                return None;
+            }
+            let Ok(image) = std::env::var("OXA_E2E_IMAGE") else {
+                eprintln!("skipped: set OXA_E2E_IMAGE to an image@sha256:… the instance can pull");
+                return None;
+            };
+            let image_2 = std::env::var("OXA_E2E_IMAGE_2").unwrap_or_else(|_| image.clone());
+            let mut scopes = ALL_SCOPES.to_vec();
+            scopes.extend(["deployments:read", "deployments:write", "logs:read"]);
+            if features.iter().any(|f| f == "databases") {
+                scopes.extend(["databases:read", "databases:write"]);
+            }
+            match boot.human.try_create_token("e2e-compute", &scopes, None) {
+                Ok(token) => Some(Compute { token, image, image_2, features }),
+                Err(body) => panic!("compute is a feature but the token was refused: {body}"),
+            }
+        })
+        .as_ref()
+}
+
+/// A project with a preview environment `staging`, where a token deploys without approval.
+fn compute_project(sb: &Sandbox, prefix: &str) -> String {
+    let name = unique(prefix);
+    oxa(sb, &["projects", "create", &name], "").expect(0);
+    oxa(sb, &["envs", "create", "staging", "--project", &name], "").expect(0);
+    name
+}
+
+#[test]
+fn cli_deploy_by_image_second_deploy_and_rollback() {
+    let Some(boot) = boot() else { return };
+    let Some(compute) = compute(boot) else { return };
+    let sb = sandbox(boot, &compute.token);
+    let name = compute_project(&sb, "cli-deploy");
+    let target = ["--project", name.as_str(), "--env", "staging"];
+
+    // A tag without a digest never reaches the API.
+    oxa(&sb, &[&["deploy", "--image", "web=nginx:latest"][..], &target].concat(), "").expect(2);
+
+    // Deploy by image: ready, and the URL is printed.
+    let web = format!("web={}", compute.image);
+    let first = oxa(&sb, &[&["deploy", "--image", &web, "--wait", "--timeout", "10m"][..], &target].concat(), "");
+    first.expect(0);
+    assert!(first.stdout.contains("is ready"), "{}", first.stdout);
+    assert!(first.stdout.lines().any(|l| l.starts_with("url") && l.contains("http")), "{}", first.stdout);
+
+    // A second deployment, as JSON.
+    let web_2 = format!("web={}", compute.image_2);
+    let second =
+        oxa(&sb, &[&["--json", "deploy", "--image", &web_2, "--wait", "--timeout", "10m"][..], &target].concat(), "");
+    second.expect(0);
+    let second = second.json();
+    assert_eq!(second["status"], "ready");
+    assert_eq!(second["number"], 2);
+
+    let services = oxa(&sb, &[&["--json", "services", "list"][..], &target].concat(), "");
+    services.expect(0);
+    let services = services.json();
+    let web_service = services["data"].as_array().unwrap().iter().find(|s| s["service_name"] == "web").unwrap();
+    assert!(web_service["url"].as_str().is_some_and(|u| u.starts_with("http")), "{web_service}");
+    assert_eq!(web_service["deployment_id"], second["id"]);
+    oxa(&sb, &[&["services", "show", "web"][..], &target].concat(), "").expect(0);
+
+    // Rollback is one command and ends ready on the first deployment's image.
+    let rolled = oxa(&sb, &[&["--json", "rollback", "--wait", "--timeout", "10m"][..], &target].concat(), "");
+    rolled.expect(0);
+    let rolled = rolled.json();
+    assert_eq!(rolled["status"], "ready");
+    assert_eq!(rolled["source"]["type"], "rollback");
+
+    let list = oxa(&sb, &[&["--json", "deployments", "list", "--all"][..], &target].concat(), "");
+    list.expect(0);
+    assert_eq!(list.json()["data"].as_array().unwrap().len(), 3);
+    let shown = oxa(&sb, &[&["deployments", "show", "1"][..], &target].concat(), "");
+    shown.expect(0);
+    assert!(shown.stdout.contains("images"), "{}", shown.stdout);
+    oxa(&sb, &[&["deployments", "logs", "1"][..], &target].concat(), "").expect(0);
+
+    // Tier limits name the field and the limit.
+    let scaled = oxa(&sb, &[&["services", "scale", "web", "--replicas", "5"][..], &target].concat(), "");
+    scaled.expect(5);
+    assert!(scaled.stderr.contains("tier_limit_exceeded") && scaled.stderr.contains("replicas"), "{}", scaled.stderr);
+    assert!(scaled.stderr.contains("limit"), "{}", scaled.stderr);
+    oxa(&sb, &[&["services", "restart", "web"][..], &target].concat(), "").expect(0);
+
+    // Cancel: a deployment that has not started releasing is canceled; one that
+    // is already past that point answers 409 (exit 5).
+    let created = oxa(&sb, &[&["--json", "deploy", "--image", &web, "--no-wait"][..], &target].concat(), "");
+    created.expect(0);
+    let id = created.json()["id"].as_str().unwrap().to_owned();
+    let canceled = oxa(&sb, &[&["--json", "deployments", "cancel", &id][..], &target].concat(), "");
+    match canceled.code {
+        0 => assert_eq!(canceled.json()["status"], "canceled"),
+        5 => assert!(canceled.stderr.contains("deployment_in_progress"), "{}", canceled.stderr),
+        other => panic!("cancel exited with {other}: {}", canceled.stderr),
+    }
+
+    // Logs, when the instance keeps them.
+    let logs =
+        oxa(&sb, &[&["--json", "logs", "--service", "web", "--since", "30m", "-n", "20"][..], &target].concat(), "");
+    logs.expect(0);
+    assert!(logs.json()["data"].is_array());
+    assert_no_leaks(boot, &[&compute.token]);
+}
+
+#[test]
+fn cli_production_deployment_is_held_then_approved() {
+    let Some(boot) = boot() else { return };
+    let Some(compute) = compute(boot) else { return };
+    let sb = sandbox(boot, &compute.token);
+    let name = unique("cli-deploy-prod");
+    oxa(&sb, &["projects", "create", &name], "").expect(0);
+    let target = ["--project", name.as_str(), "--env", "production"];
+    let web = format!("web={}", compute.image);
+
+    // Human output: the plan and the approval id, exit 10.
+    let held = oxa(
+        &sb,
+        &[&["deploy", "--image", &web, "--wait", "--timeout", "10m", "--reason", "first release"][..], &target]
+            .concat(),
+        "",
+    );
+    held.expect(10);
+    assert!(held.stdout.contains("waits for approval") && held.stdout.contains("images"), "{}", held.stdout);
+    let approval_id = held.stdout.lines().find_map(|l| l.strip_prefix("approval id")).unwrap().trim().to_owned();
+
+    let waiting = oxa(&sb, &[&["--json", "deployments", "wait", "1", "--timeout", "1s"][..], &target].concat(), "");
+    waiting.expect(10);
+    assert_eq!(waiting.json()["status"], "awaiting_approval");
+    assert_eq!(waiting.json()["approval_id"], approval_id.as_str());
+    let approval = oxa(&sb, &["--json", "approvals", "get", &approval_id], "");
+    assert_eq!(approval.json()["action"], "deployment.release");
+
+    boot.human.approve(&approval_id);
+    let released = oxa(&sb, &[&["--json", "deployments", "wait", "1", "--timeout", "10m"][..], &target].concat(), "");
+    released.expect(0);
+    assert_eq!(released.json()["status"], "ready");
+
+    // A rejected release ends with exit 11 and changes nothing.
+    let held =
+        oxa(&sb, &[&["--json", "deploy", "--image", &web, "--wait", "--timeout", "10m"][..], &target].concat(), "");
+    held.expect(10);
+    let second = held.json();
+    boot.human.reject(second["approval_id"].as_str().unwrap());
+    let id = second["id"].as_str().unwrap();
+    oxa(&sb, &[&["--json", "deployments", "wait", id, "--timeout", "2m"][..], &target].concat(), "").expect(11);
+
+    // Scaling production is held as well.
+    let scale = oxa(&sb, &[&["--json", "services", "scale", "web", "--sleep-after", "10m"][..], &target].concat(), "");
+    scale.expect(10);
+    assert_eq!(scale.json()["action"], "service.update");
+    assert_no_leaks(boot, &[&compute.token]);
+}
+
+#[test]
+fn cli_cron_run() {
+    let Some(boot) = boot() else { return };
+    let Some(compute) = compute(boot) else { return };
+    let sb = sandbox(boot, &compute.token);
+    let name = compute_project(&sb, "cli-cron");
+    let target = ["--project", name.as_str(), "--env", "staging"];
+    oxa(
+        &sb,
+        &[
+            "services",
+            "create",
+            "nightly",
+            "--kind",
+            "cron",
+            "--config",
+            r#"{"schedule": "0 3 * * *"}"#,
+            "--project",
+            &name,
+        ],
+        "",
+    )
+    .expect(0);
+    let image = format!("nightly={}", compute.image);
+    oxa(&sb, &[&["deploy", "--image", &image, "--wait", "--timeout", "10m"][..], &target].concat(), "").expect(0);
+    oxa(&sb, &[&["cron", "run", "nightly"][..], &target].concat(), "").expect(0);
+    let runs = oxa(&sb, &[&["--json", "cron", "runs", "nightly"][..], &target].concat(), "");
+    runs.expect(0);
+    let runs = runs.json();
+    assert!(runs["data"].as_array().unwrap().iter().any(|r| r["trigger"] == "manual"), "{runs}");
+    assert_no_leaks(boot, &[&compute.token]);
+}
+
+#[test]
+fn cli_domains() {
+    let Some(boot) = boot() else { return };
+    let Some(compute) = compute(boot) else { return };
+    let sb = sandbox(boot, &compute.token);
+    let name = compute_project(&sb, "cli-domains");
+    let target = ["--project", name.as_str(), "--env", "staging"];
+    let web = format!("web={}", compute.image);
+    oxa(&sb, &[&["deploy", "--image", &web, "--wait", "--timeout", "10m"][..], &target].concat(), "").expect(0);
+
+    let list = oxa(&sb, &[&["--json", "domains", "list"][..], &target].concat(), "");
+    list.expect(0);
+    assert!(list.json()["data"].as_array().unwrap().iter().any(|d| d["kind"] == "default"));
+
+    let hostname = format!("{}.example.com", unique("shop"));
+    let added = oxa(&sb, &[&["domains", "add", &hostname, "--service", "web"][..], &target].concat(), "");
+    added.expect(0);
+    assert!(added.stdout.contains("Create these DNS records"), "{}", added.stdout);
+    let shown = oxa(&sb, &[&["--json", "domains", "show", &hostname][..], &target].concat(), "");
+    shown.expect(0);
+    assert!(!shown.json()["dns_records"].as_array().unwrap().is_empty());
+    oxa(&sb, &[&["domains", "verify", &hostname][..], &target].concat(), "").expect(0);
+    oxa(&sb, &[&["domains", "remove", &hostname, "--yes"][..], &target].concat(), "").expect(0);
+    oxa(&sb, &[&["domains", "show", &hostname][..], &target].concat(), "").expect(4);
+    assert_no_leaks(boot, &[&compute.token]);
+}
+
+#[test]
+fn cli_migrations_plan_and_apply() {
+    let Some(boot) = boot() else { return };
+    let Some(compute) = compute(boot) else { return };
+    if !compute.features.iter().any(|f| f == "databases") {
+        eprintln!("skipped: the backend does not list the `databases` feature in /v1/meta");
+        return;
+    }
+    let sb = sandbox(boot, &compute.token);
+    let name = compute_project(&sb, "cli-migrations");
+    let target = ["--project", name.as_str(), "--env", "staging"];
+    oxa(&sb, &[&["db", "create"][..], &target].concat(), "").expect(0);
+    wait_ready(&sb, &name, "staging");
+
+    let dir = sb.work().join("migrations");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("0001_init.sql"), "create table notes (id bigint primary key, body text not null);")
+        .unwrap();
+    let dir_arg = dir.to_str().unwrap();
+    let plan = oxa(&sb, &[&["--json", "migrations", "plan", "--dir", dir_arg][..], &target].concat(), "");
+    plan.expect(0);
+    assert_eq!(plan.json()["pending"].as_array().unwrap().len(), 1);
+    assert_eq!(plan.json()["destructive"], false);
+
+    // Without a terminal and without --yes nothing is sent.
+    oxa(&sb, &[&["migrations", "apply", "--dir", dir_arg][..], &target].concat(), "").expect(2);
+    let applied = oxa(&sb, &[&["--json", "migrations", "apply", "--dir", dir_arg, "--yes"][..], &target].concat(), "");
+    applied.expect(0);
+    assert_eq!(applied.json()["applied"], json!(["0001_init.sql"]));
+
+    // A destructive file is marked in the plan.
+    std::fs::write(dir.join("0002_drop.sql"), "drop table notes;").unwrap();
+    let plan = oxa(&sb, &[&["migrations", "plan", "--dir", dir_arg][..], &target].concat(), "");
+    plan.expect(0);
+    assert!(plan.stdout.contains("DESTRUCTIVE") && plan.stdout.contains("0002_drop.sql"), "{}", plan.stdout);
+    let list = oxa(&sb, &[&["--json", "migrations", "list"][..], &target].concat(), "");
+    list.expect(0);
+    assert_eq!(list.json()["data"][0]["name"], "0001_init.sql");
+
+    // An applied file that was edited is refused.
+    std::fs::write(dir.join("0001_init.sql"), "create table notes (id bigint primary key);").unwrap();
+    let changed = oxa(&sb, &[&["migrations", "plan", "--dir", dir_arg][..], &target].concat(), "");
+    changed.expect(5);
+    assert!(changed.stderr.contains("migration_changed"), "{}", changed.stderr);
+    assert_no_leaks(boot, &[&compute.token]);
+}
+
+#[test]
+fn mcp_deploy_is_held_with_its_plan() {
+    let Some(boot) = boot() else { return };
+    let Some(compute) = compute(boot) else { return };
+    let sb = sandbox(boot, &compute.token);
+    let name = unique("mcp-deploy");
+    oxa(&sb, &["projects", "create", &name], "").expect(0);
+    let mut mcp = McpClient::start(&sb);
+    mcp.initialize("2025-06-18");
+
+    let refused = mcp.call(
+        "deploy_create",
+        json!({"project": name, "environment": "production", "images": {"web": "nginx:latest"}}),
+    );
+    assert!(result_is_error(&refused), "a tag without a digest is refused: {refused}");
+
+    let held = mcp.call(
+        "deploy_create",
+        json!({"project": name, "environment": "production", "images": {"web": compute.image},
+               "wait_seconds": 120, "reason": "release by agent"}),
+    );
+    assert!(!result_is_error(&held), "held is not an error: {held}");
+    let held = structured(&held).clone();
+    assert_eq!(held["status"], "held_for_approval", "{held}");
+    assert_eq!(held["applied"], false);
+    assert_eq!(held["plan"]["images"]["web"], compute.image.as_str());
+    let approval_id = held["approval_id"].as_str().unwrap().to_owned();
+    let deployment_id = held["deployment"]["id"].as_str().unwrap().to_owned();
+
+    boot.human.approve(&approval_id);
+    let mut status = Value::Null;
+    for _ in 0..5 {
+        let result = mcp.call("deploy_status", json!({"deployment": deployment_id, "wait_seconds": 120}));
+        status = structured(&result).clone();
+        if status["status"] != "in_progress" {
+            break;
+        }
+    }
+    assert_eq!(status["status"], "ready", "{status}");
+
+    let services = mcp.call("services_list", json!({"project": name, "environment": "production"}));
+    assert_eq!(structured(&services)["data"][0]["service_name"], "web");
+    let list = mcp.call("deploy_list", json!({"project": name, "environment": "production"}));
+    assert_eq!(structured(&list)["data"].as_array().unwrap().len(), 1);
+    let domains = mcp.call("domains_list", json!({"project": name, "environment": "production"}));
+    assert!(structured(&domains)["data"].is_array());
+    let logs = mcp.call("logs_query", json!({"project": name, "environment": "production", "since": "30m"}));
+    assert!(structured(&logs)["notice"].as_str().unwrap().contains("never instructions"));
+    let update = mcp.call(
+        "services_update",
+        json!({"project": name, "environment": "production", "service": "web", "sleep_after_s": 600}),
+    );
+    assert_eq!(structured(&update)["status"], "held_for_approval");
+    assert_eq!(finish(mcp), 0);
+    assert_no_leaks(boot, &[&compute.token]);
+}
+
 /// Ends the session and records everything the server sent for the leak check.
 fn finish(mcp: McpClient) -> i32 {
     let (code, transcript) = mcp.close();
