@@ -53,12 +53,26 @@ fn write(template: &Template, dir: &Path, force: bool) -> Result<Vec<&'static st
             )));
         }
     }
-    let mut written = Vec::new();
-    for (path, content) in template.files {
+    // Checked for every file before the first one is written.
+    for (path, _) in template.files {
         // The paths are compiled in; still never leave the directory.
         if !Path::new(path).components().all(|c| matches!(c, Component::Normal(_))) {
             return Err(Error::invalid(format!("refusing the template path {path:?}")));
         }
+        // A linked directory inside the target would take the file somewhere else.
+        let mut inside = dir.to_owned();
+        for part in Path::new(path).parent().into_iter().flat_map(Path::components) {
+            inside.push(part);
+            if inside.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) {
+                return Err(Error::invalid(format!(
+                    "{} is a link; refusing to write {path} through it (nothing was written)",
+                    inside.display()
+                )));
+            }
+        }
+    }
+    let mut written = Vec::new();
+    for (path, content) in template.files {
         let target = dir.join(path);
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent)
@@ -112,5 +126,22 @@ mod tests {
         write(template, &target, true).unwrap();
         assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep");
         assert!(target.join("package.json").symlink_metadata().unwrap().is_file());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_directory_is_not_written_through() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = dir.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        let target = dir.path().join("app");
+        std::fs::create_dir(&target).unwrap();
+        std::os::unix::fs::symlink(&outside, target.join("app")).unwrap();
+        let template = templates::find("nextjs").unwrap();
+        for force in [false, true] {
+            let err = write(template, &target, force).unwrap_err();
+            assert!(err.to_string().contains("is a link"), "{err}");
+        }
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
     }
 }

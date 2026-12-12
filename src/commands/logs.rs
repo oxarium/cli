@@ -126,7 +126,8 @@ impl Filter {
     fn matches(&self, line: &LogLine) -> bool {
         self.deployment_id.as_ref().is_none_or(|id| line.deployment_id.as_ref() == Some(id))
             && self.stream.as_ref().is_none_or(|s| &line.stream == s)
-            && self.grep.as_ref().is_none_or(|text| line.line.contains(text.as_str()))
+            // Case-insensitive, like `q` of the query.
+            && self.grep.as_ref().is_none_or(|text| line.line.to_lowercase().contains(&text.to_lowercase()))
     }
 }
 
@@ -202,6 +203,7 @@ mod tests {
         assert!(filter(Some("d1"), Some("stderr"), Some("boom")).matches(&line));
         assert!(!filter(Some("d2"), None, None).matches(&line));
         assert!(!filter(None, Some("stdout"), None).matches(&line));
-        assert!(!filter(None, None, Some("BOOM")).matches(&line));
+        assert!(filter(None, None, Some("BOOM")).matches(&line), "like `q`, the text ignores case");
+        assert!(!filter(None, None, Some("bang")).matches(&line));
     }
 }
