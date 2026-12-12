@@ -10,7 +10,7 @@ use crate::brand;
 const AFTER_HELP: &str = "\
 Exit codes: 0 ok, 1 error, 2 usage, 3 unauthenticated/forbidden, 4 not found,
 5 conflict/validation, 6 rate limited, 10 held for approval,
-11 rejected, 12 expired (approvals wait).
+11 rejected, 12 expired (approvals wait, and a deployment whose approval was).
 
 Environment: OXA_TOKEN, OXA_API_URL override the stored login. NO_COLOR disables colors.";
 
@@ -94,8 +94,437 @@ pub enum Command {
     /// Managed Postgres: one database per environment
     #[command(visible_aliases = ["database", "databases"])]
     Db(DbArgs),
+    /// Deploy the linked directory: upload the source, or images built elsewhere or here
+    Deploy(DeployArgs),
+    /// Deployments of an environment
+    #[command(subcommand, visible_alias = "deployment")]
+    Deployments(DeploymentsCmd),
+    /// Release a ready deployment to another environment (the same images, no rebuild)
+    Promote {
+        /// Deployment id, or its number in the selected environment
+        deployment: String,
+        /// Environment to release to [default: production]
+        #[arg(long, value_name = "NAME|ID")]
+        to: Option<String>,
+        #[command(flatten)]
+        wait: WaitArgs,
+    },
+    /// Return the environment to an earlier ready deployment (never undoes a migration)
+    Rollback {
+        /// Deployment id or number to return to [default: the previous ready one]
+        #[arg(long, value_name = "DEPLOYMENT")]
+        to: Option<String>,
+        #[command(flatten)]
+        wait: WaitArgs,
+    },
+    /// Services: what a project defines and what an environment runs
+    #[command(subcommand, visible_alias = "service")]
+    Services(ServicesCmd),
+    /// Cron services: past runs, or run one now
+    #[command(subcommand)]
+    Cron(CronCmd),
+    /// Runtime logs of an environment
+    Logs(LogsArgs),
+    /// Custom domains of an environment
+    #[command(subcommand, visible_alias = "domain")]
+    Domains(DomainsCmd),
+    /// Platform migrations of the environment's database, outside a deployment
+    #[command(subcommand, visible_alias = "migration")]
+    Migrations(MigrationsCmd),
+    /// Start a project from a template (writes files, calls no API)
+    Init(InitArgs),
     /// Run the MCP server on stdio (for Claude Code, Cursor, Codex)
     Mcp(McpArgs),
+}
+
+#[derive(Clone, Debug, Args)]
+pub struct WaitArgs {
+    /// Follow the deployment until it is ready, failed or held for approval [default on a terminal]
+    #[arg(long, overrides_with = "no_wait")]
+    pub wait: bool,
+    /// Return as soon as the deployment is created
+    #[arg(long)]
+    pub no_wait: bool,
+    /// Stop following after this long (the deployment goes on)
+    #[arg(long, value_name = "DURATION", value_parser = parse_duration, default_value = "30m")]
+    pub timeout: Duration,
+    /// Time between checks
+    #[arg(long, value_name = "DURATION", value_parser = parse_duration, default_value = "2s")]
+    pub interval: Duration,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum BuildMode {
+    /// `docker build` on this machine, push to the instance's registry
+    Local,
+}
+
+#[derive(Debug, Args)]
+pub struct DeployArgs {
+    /// Deploy an image built elsewhere: service=image@sha256:… (a bare image is the service web)
+    #[arg(long, value_name = "SERVICE=IMAGE", conflicts_with = "build")]
+    pub image: Vec<String>,
+    /// Build here instead of on the instance
+    #[arg(long, value_enum, value_name = "WHERE")]
+    pub build: Option<BuildMode>,
+    /// The project directory [default: the linked directory, else the working directory]
+    #[arg(long, value_name = "PATH")]
+    pub dir: Option<PathBuf>,
+    /// Deploy to the preview environment of this branch (created when missing)
+    #[arg(long, value_name = "BRANCH")]
+    pub preview: Option<String>,
+    /// --build local: registry host [default: the instance's; env: OXA_REGISTRY]
+    #[arg(long, value_name = "HOST", requires = "build")]
+    pub registry: Option<String>,
+    /// --build local: platform of the images
+    #[arg(long, value_name = "OS/ARCH", requires = "build", default_value = "linux/amd64")]
+    pub platform: String,
+    /// Commit recorded with the deployment [default: from the local Git repository]
+    #[arg(long, value_name = "SHA")]
+    pub git_sha: Option<String>,
+    /// Branch recorded with the deployment [default: from the local Git repository]
+    #[arg(long, value_name = "BRANCH")]
+    pub git_branch: Option<String>,
+    /// Pull request number recorded with the deployment
+    #[arg(long, value_name = "NUMBER")]
+    pub pull_request: Option<u64>,
+    #[command(flatten)]
+    pub wait: WaitArgs,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DeploymentsCmd {
+    /// List deployments, newest first
+    #[command(visible_alias = "ls")]
+    List {
+        /// Only this status, e.g. ready, failed, awaiting_approval
+        #[arg(long, value_name = "STATUS")]
+        status: Option<String>,
+        #[command(flatten)]
+        page: PageArgs,
+    },
+    /// Status, builds and the plan (images, pending migrations) of one deployment
+    #[command(visible_alias = "get")]
+    Show {
+        /// Deployment id or number
+        deployment: String,
+    },
+    /// Cancel a deployment that has not started releasing
+    Cancel {
+        /// Deployment id or number
+        deployment: String,
+    },
+    /// Follow a deployment: exit 0 ready, 10 held for approval, 1 failed
+    Wait {
+        /// Deployment id or number
+        deployment: String,
+        /// Stop following after this long
+        #[arg(long, value_name = "DURATION", value_parser = parse_duration, default_value = "30m")]
+        timeout: Duration,
+        /// Time between checks
+        #[arg(long, value_name = "DURATION", value_parser = parse_duration, default_value = "2s")]
+        interval: Duration,
+    },
+    /// Build, migration and release-command output of a deployment
+    Logs {
+        /// Deployment id or number
+        deployment: String,
+        /// Maximum number of lines
+        #[arg(long, default_value_t = 2000, value_parser = clap::value_parser!(u32).range(1..=100_000))]
+        limit: u32,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum ServiceKind {
+    Web,
+    Api,
+    Worker,
+    Cron,
+}
+
+impl ServiceKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Web => "web",
+            Self::Api => "api",
+            Self::Worker => "worker",
+            Self::Cron => "cron",
+        }
+    }
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ServicesCmd {
+    /// What the environment runs of each service
+    #[command(visible_alias = "ls")]
+    List {
+        /// The project's service definitions instead
+        #[arg(long)]
+        definitions: bool,
+    },
+    /// One service in the environment: status, URL, resources, instances
+    #[command(visible_alias = "get")]
+    Show {
+        /// Service name
+        name: String,
+    },
+    /// Define a service (oxarium.toml does this on deploy; this is for projects without one)
+    Create {
+        /// Name: a lowercase letter, then up to 19 lowercase letters, digits or dashes
+        name: String,
+        #[arg(long, value_enum)]
+        kind: ServiceKind,
+        /// Directory of the service in the repository
+        #[arg(long, value_name = "PATH")]
+        root: Option<String>,
+        /// Build and start settings as a JSON object (builder, start, port, health, schedule, …)
+        #[arg(long, value_name = "JSON")]
+        config: Option<String>,
+    },
+    /// Change the definition of a service (applies with the next deployment)
+    Update {
+        /// Service name
+        name: String,
+        #[arg(long, value_name = "PATH")]
+        root: Option<String>,
+        /// Settings to change, as a JSON object
+        #[arg(long, value_name = "JSON")]
+        config: Option<String>,
+    },
+    /// Delete a service from the project, in every environment (humans only)
+    #[command(visible_alias = "rm")]
+    Delete {
+        /// Service name
+        name: String,
+        /// The service's exact name, to confirm without a prompt
+        #[arg(long, value_name = "NAME")]
+        confirm: Option<String>,
+    },
+    /// Stop running a service in the environment (its definition stays)
+    Remove {
+        /// Service name
+        name: String,
+        /// Do not ask for confirmation (required without a terminal)
+        #[arg(long, short)]
+        yes: bool,
+    },
+    /// Restart instances one by one with the same images [default: every service]
+    Restart {
+        /// Service names
+        names: Vec<String>,
+    },
+    /// Change replicas, resources, sleep or public access of a service in the environment
+    Scale {
+        /// Service name
+        name: String,
+        /// Number of instances, 0-10 (more than 1 needs the paid tier)
+        #[arg(long, value_parser = clap::value_parser!(u32).range(0..=10))]
+        replicas: Option<u32>,
+        /// CPU per instance: millicores (500m) or cores (0.5)
+        #[arg(long, value_name = "CPU", value_parser = parse_cpu)]
+        cpu: Option<u64>,
+        /// Memory per instance: 256Mi, 1Gi, or bytes
+        #[arg(long, value_name = "SIZE", value_parser = parse_memory)]
+        memory: Option<u64>,
+        /// Sleep after this long without requests (5m), or `never`
+        #[arg(long, value_name = "DURATION|never", value_parser = parse_sleep)]
+        sleep_after: Option<SleepAfter>,
+        /// Whether the service has a public URL (api services)
+        #[arg(long, value_name = "true|false")]
+        public: Option<bool>,
+    },
+}
+
+/// `--sleep-after`: a duration, or never.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SleepAfter(pub Option<u64>);
+
+fn parse_sleep(s: &str) -> Result<SleepAfter, String> {
+    if s == "never" {
+        return Ok(SleepAfter(None));
+    }
+    parse_duration(s).map(|d| SleepAfter(Some(d.as_secs())))
+}
+
+/// `500m` or `500` (millicores), `0.5` or `2` cores with a decimal point... a
+/// bare integer below 50 is cores, since 50 millicores is the smallest value.
+pub fn parse_cpu(s: &str) -> Result<u64, String> {
+    let bad = || format!("{s:?}: expected millicores (500m) or cores (0.5)");
+    let millis = if let Some(m) = s.strip_suffix('m') {
+        m.parse::<u64>().map_err(|_| bad())?
+    } else if s.contains('.') {
+        let cores: f64 = s.parse().map_err(|_| bad())?;
+        if !(0.0..=64.0).contains(&cores) {
+            return Err(bad());
+        }
+        (cores * 1000.0).round() as u64
+    } else {
+        let n = s.parse::<u64>().map_err(|_| bad())?;
+        if n < 50 { n.saturating_mul(1000) } else { n }
+    };
+    if (50..=4000).contains(&millis) { Ok(millis) } else { Err("CPU must be between 50m and 4 cores".to_owned()) }
+}
+
+/// `256Mi`, `1Gi`, `512M` (binary units either way) or bytes.
+pub fn parse_memory(s: &str) -> Result<u64, String> {
+    let bad = || format!("{s:?}: expected a size such as 256Mi, 1Gi or a number of bytes");
+    let split = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
+    let (number, unit) = s.split_at(split);
+    let number: u64 = number.parse().map_err(|_| bad())?;
+    let factor: u64 = match unit.to_ascii_lowercase().as_str() {
+        "" | "b" => 1,
+        "k" | "ki" | "kib" | "kb" => 1 << 10,
+        "m" | "mi" | "mib" | "mb" => 1 << 20,
+        "g" | "gi" | "gib" | "gb" => 1 << 30,
+        _ => return Err(bad()),
+    };
+    let bytes = number.checked_mul(factor).ok_or_else(bad)?;
+    if (33_554_432..=8_589_934_592).contains(&bytes) {
+        Ok(bytes)
+    } else {
+        Err("memory must be between 32Mi and 8Gi".to_owned())
+    }
+}
+
+#[derive(Debug, Subcommand)]
+pub enum CronCmd {
+    /// Past runs of a cron service, newest first
+    Runs {
+        /// Service name
+        name: String,
+    },
+    /// Run a cron service now
+    Run {
+        /// Service name
+        name: String,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum LogStreamArg {
+    Stdout,
+    Stderr,
+    System,
+    Build,
+}
+
+impl LogStreamArg {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Stdout => "stdout",
+            Self::Stderr => "stderr",
+            Self::System => "system",
+            Self::Build => "build",
+        }
+    }
+}
+
+#[derive(Debug, Args)]
+pub struct LogsArgs {
+    /// Only this service
+    #[arg(long, value_name = "NAME")]
+    pub service: Option<String>,
+    /// Only this deployment (id or number)
+    #[arg(long, value_name = "DEPLOYMENT")]
+    pub deployment: Option<String>,
+    /// Only this instance
+    #[arg(long, value_name = "ID", value_parser = parse_uuid)]
+    pub instance: Option<String>,
+    /// Only this stream
+    #[arg(long, value_enum)]
+    pub stream: Option<LogStreamArg>,
+    /// From this time: RFC 3339 or how long ago (10m, 2h)
+    #[arg(long, value_name = "TIME")]
+    pub since: Option<String>,
+    /// Up to this time: RFC 3339 or how long ago
+    #[arg(long, value_name = "TIME", conflicts_with = "follow")]
+    pub until: Option<String>,
+    /// Only lines that contain this text
+    #[arg(long, value_name = "TEXT")]
+    pub grep: Option<String>,
+    /// Number of lines (the newest ones)
+    #[arg(long, short = 'n', default_value_t = 200, value_parser = clap::value_parser!(u32).range(1..=100_000))]
+    pub limit: u32,
+    /// Keep printing new lines as they arrive (Ctrl-C stops)
+    #[arg(long, short)]
+    pub follow: bool,
+    /// Stop when the stream ends instead of connecting again
+    #[arg(long, hide = true, requires = "follow")]
+    pub once: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DomainsCmd {
+    /// Hostnames of the environment and their state
+    #[command(visible_alias = "ls")]
+    List,
+    /// Add a custom domain to a service; prints the DNS records to create
+    Add {
+        /// Hostname, e.g. shop.example.com
+        hostname: String,
+        /// The service it serves
+        #[arg(long, value_name = "NAME")]
+        service: String,
+        /// Redirect this hostname to another hostname of the same service
+        #[arg(long, value_name = "HOSTNAME")]
+        redirect_to: Option<String>,
+    },
+    /// One domain: state, DNS records and certificate
+    #[command(visible_alias = "get")]
+    Show {
+        /// Hostname or domain id
+        domain: String,
+    },
+    /// Check the DNS records now
+    Verify {
+        /// Hostname or domain id
+        domain: String,
+    },
+    /// Remove a custom domain
+    #[command(visible_alias = "rm")]
+    Remove {
+        /// Hostname or domain id
+        domain: String,
+        /// Do not ask for confirmation (required without a terminal)
+        #[arg(long, short)]
+        yes: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum MigrationsCmd {
+    /// Which files are pending and which statements are destructive (changes nothing)
+    Plan {
+        /// Directory of the *.sql files [default: `[database] migrations` of oxarium.toml]
+        #[arg(long, value_name = "PATH")]
+        dir: Option<PathBuf>,
+    },
+    /// Apply the pending files in name order (shows the plan first)
+    Apply {
+        /// Directory of the *.sql files [default: `[database] migrations` of oxarium.toml]
+        #[arg(long, value_name = "PATH")]
+        dir: Option<PathBuf>,
+        /// Do not ask for confirmation (required without a terminal)
+        #[arg(long, short)]
+        yes: bool,
+    },
+    /// Migrations already applied to the database
+    #[command(visible_alias = "ls")]
+    List,
+}
+
+#[derive(Debug, Args)]
+pub struct InitArgs {
+    /// Template name; without it the templates are listed
+    #[arg(long, value_name = "NAME")]
+    pub template: Option<String>,
+    /// Directory to write into (created when missing)
+    #[arg(value_name = "DIR", default_value = ".")]
+    pub dir: PathBuf,
+    /// Overwrite files that exist
+    #[arg(long)]
+    pub force: bool,
 }
 
 #[derive(Debug, Args)]
@@ -176,9 +605,13 @@ pub enum EnvsCmd {
     },
     /// Delete a preview environment and its variables
     #[command(visible_alias = "rm")]
+    #[command(group(ArgGroup::new("which").required(true).args(["environment", "branch"])))]
     Delete {
         /// Environment name or id
-        environment: String,
+        environment: Option<String>,
+        /// The preview environment of this Git branch (as created by `deploy --preview`)
+        #[arg(long, value_name = "BRANCH")]
+        branch: Option<String>,
         /// Do not ask for confirmation (required without a terminal)
         #[arg(long, short)]
         yes: bool,
@@ -682,6 +1115,141 @@ mod tests {
         assert!(
             matches!(cli.command, Command::Approvals(ApprovalsCmd::Wait { timeout, .. }) if timeout == Duration::from_secs(3600))
         );
+    }
+
+    #[test]
+    fn compute_commands() {
+        let cli = parse(&[
+            "oxa",
+            "deploy",
+            "--image",
+            "web=r/p/web@sha256:aa",
+            "--image",
+            "api=r/p/api@sha256:bb",
+            "--no-wait",
+            "--env",
+            "staging",
+        ])
+        .unwrap();
+        let Command::Deploy(args) = cli.command else { panic!() };
+        assert_eq!(args.image.len(), 2);
+        assert!(args.wait.no_wait && !args.wait.wait);
+        assert_eq!(args.wait.timeout, Duration::from_secs(1800));
+        assert_eq!(cli.global.env.as_deref(), Some("staging"));
+
+        let Command::Deploy(args) = parse(&[
+            "oxa",
+            "deploy",
+            "--build",
+            "local",
+            "--registry",
+            "r.example:5000",
+            "--preview",
+            "feat/x",
+            "--wait",
+        ])
+        .unwrap()
+        .command
+        else {
+            panic!()
+        };
+        assert_eq!((args.build, args.platform.as_str()), (Some(BuildMode::Local), "linux/amd64"));
+        assert_eq!(args.preview.as_deref(), Some("feat/x"));
+        assert!(args.wait.wait);
+        assert!(parse(&["oxa", "deploy", "--build", "local", "--image", "x@sha256:aa"]).is_err());
+        assert!(parse(&["oxa", "deploy", "--registry", "r"]).is_err(), "--registry is for --build local");
+        assert!(parse(&["oxa", "deploy", "--build", "remote"]).is_err());
+
+        assert!(matches!(parse(&["oxa", "rollback"]).unwrap().command, Command::Rollback { to: None, .. }));
+        assert!(matches!(
+            parse(&["oxa", "rollback", "--to", "12"]).unwrap().command,
+            Command::Rollback { to: Some(_), .. }
+        ));
+        assert!(matches!(
+            parse(&["oxa", "promote", "12", "--to", "production"]).unwrap().command,
+            Command::Promote { .. }
+        ));
+        assert!(parse(&["oxa", "promote"]).is_err());
+        for ok in [
+            &["oxa", "deployments", "list", "--status", "ready"][..],
+            &["oxa", "deployments", "show", "12"],
+            &["oxa", "deployments", "cancel", "12"],
+            &["oxa", "deployments", "wait", "12", "--timeout", "5m"],
+            &["oxa", "deployments", "logs", "12"],
+            &["oxa", "services", "list"],
+            &["oxa", "services", "show", "web"],
+            &["oxa", "services", "create", "jobs", "--kind", "worker", "--root", "jobs"],
+            &["oxa", "services", "update", "jobs", "--config", "{}"],
+            &["oxa", "services", "delete", "jobs", "--confirm", "jobs"],
+            &["oxa", "services", "remove", "jobs", "-y"],
+            &["oxa", "services", "restart"],
+            &["oxa", "services", "restart", "web", "api"],
+            &[
+                "oxa",
+                "services",
+                "scale",
+                "web",
+                "--replicas",
+                "2",
+                "--cpu",
+                "500m",
+                "--memory",
+                "512Mi",
+                "--sleep-after",
+                "never",
+                "--public",
+                "false",
+            ],
+            &["oxa", "cron", "runs", "nightly"],
+            &["oxa", "cron", "run", "nightly"],
+            &["oxa", "logs", "--service", "web", "--since", "10m", "--grep", "error", "-n", "50"],
+            &["oxa", "logs", "--follow", "--deployment", "12"],
+            &["oxa", "domains", "list"],
+            &["oxa", "domains", "add", "shop.example.com", "--service", "web"],
+            &["oxa", "domains", "show", "shop.example.com"],
+            &["oxa", "domains", "remove", "shop.example.com", "--yes"],
+            &["oxa", "migrations", "plan"],
+            &["oxa", "migrations", "apply", "--dir", "db/migrations", "--yes"],
+            &["oxa", "init", "--template", "nextjs", "shop"],
+            &["oxa", "init"],
+            &["oxa", "envs", "delete", "--branch", "feat/x", "--yes"],
+        ] {
+            assert!(parse(ok).is_ok(), "{ok:?}: {:?}", parse(ok).err().map(|e| e.to_string()));
+        }
+        for bad in [
+            &["oxa", "services", "scale", "web", "--replicas", "11"][..],
+            &["oxa", "services", "create", "jobs"],
+            &["oxa", "services", "create", "jobs", "--kind", "daemon"],
+            &["oxa", "logs", "--follow", "--until", "1m"],
+            &["oxa", "logs", "--stream", "all"],
+            &["oxa", "domains", "add", "shop.example.com"],
+            &["oxa", "envs", "delete"],
+            &["oxa", "envs", "delete", "pr-1", "--branch", "x"],
+        ] {
+            assert!(parse(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn sizes_of_scale() {
+        assert_eq!(parse_cpu("500m"), Ok(500));
+        assert_eq!(parse_cpu("250"), Ok(250));
+        assert_eq!(parse_cpu("0.5"), Ok(500));
+        assert_eq!(parse_cpu("2"), Ok(2000));
+        assert_eq!(parse_cpu("1.25"), Ok(1250));
+        for bad in ["", "m", "10m", "5000m", "0.01", "8", "-1", "1e3", "half"] {
+            assert!(parse_cpu(bad).is_err(), "{bad}");
+        }
+        assert_eq!(parse_memory("256Mi"), Ok(268_435_456));
+        assert_eq!(parse_memory("1Gi"), Ok(1 << 30));
+        assert_eq!(parse_memory("512M"), Ok(536_870_912));
+        assert_eq!(parse_memory("67108864"), Ok(67_108_864));
+        for bad in ["", "Mi", "1Ti", "16Mi", "9Gi", "1.5Gi", "-1Gi", "99999999999999999999Gi"] {
+            assert!(parse_memory(bad).is_err(), "{bad}");
+        }
+        assert_eq!(parse_sleep("never"), Ok(SleepAfter(None)));
+        assert_eq!(parse_sleep("5m"), Ok(SleepAfter(Some(300))));
+        assert!(parse_sleep("soon").is_err());
     }
 
     #[test]

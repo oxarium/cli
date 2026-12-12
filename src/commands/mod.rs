@@ -5,10 +5,17 @@ mod approvals;
 mod audit;
 mod auth;
 pub mod db;
+mod deploy;
+mod deployments;
+mod domains;
 mod envs;
+mod init;
 mod link;
+mod logs;
 mod members;
+mod migrations;
 mod projects;
+mod services;
 mod vars;
 mod workspaces;
 
@@ -89,6 +96,16 @@ pub fn run(cli: Cli, out: Output) -> Result<Exit> {
         Command::Audit(cmd) => audit::run(&ctx, cmd),
         Command::Members(cmd) => members::run(&ctx, cmd),
         Command::Db(args) => db::run(&ctx, args),
+        Command::Deploy(args) => deploy::run(&ctx, args),
+        Command::Deployments(cmd) => deployments::run(&ctx, cmd),
+        Command::Promote { deployment, to, wait } => deployments::promote(&ctx, &deployment, to.as_deref(), &wait),
+        Command::Rollback { to, wait } => deployments::rollback(&ctx, to.as_deref(), &wait),
+        Command::Services(cmd) => services::run(&ctx, cmd),
+        Command::Cron(cmd) => services::cron(&ctx, cmd),
+        Command::Logs(args) => logs::run(&ctx, args),
+        Command::Domains(cmd) => domains::run(&ctx, cmd),
+        Command::Migrations(cmd) => migrations::run(&ctx, cmd),
+        Command::Init(args) => init::run(&ctx, &args),
         Command::Mcp(args) => mcp::run(&ctx, &args),
     }
 }

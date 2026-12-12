@@ -122,6 +122,26 @@ pub struct FieldError {
     pub field: String,
     #[serde(default)]
     pub code: String,
+    /// `tier_limit`: the most the tier allows. `Some(None)`: the tier does not
+    /// allow such a value at all; `None`: the field is absent.
+    #[serde(default, deserialize_with = "present")]
+    pub limit: Option<Option<i64>>,
+}
+
+/// Keeps `null` apart from an absent field.
+fn present<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Option<i64>>, D::Error> {
+    Option::<i64>::deserialize(deserializer).map(Some)
+}
+
+impl fmt::Display for FieldError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.field, self.code)?;
+        match self.limit {
+            Some(Some(limit)) => write!(f, " (limit {limit})"),
+            Some(None) => f.write_str(" (not available on this tier)"),
+            None => Ok(()),
+        }
+    }
 }
 
 /// A non-2xx answer from the API.
@@ -322,6 +342,42 @@ impl Error {
                  older than 1 hour. Check it with `{bin} approvals get <id>`, or run the command without \
                  --approval to request a new approval."
             ),
+            "builds_unavailable" => format!(
+                "This instance does not build from source. Build here and deploy the images: `{bin} deploy --build \
+                 local` (needs Docker), or `{bin} deploy --image service=image@sha256:…`."
+            ),
+            "compute_not_ready" => {
+                "The instance cannot run apps yet (no node, registry or router ready); ask its operator.".to_owned()
+            }
+            "source_too_large" => format!(
+                "The source archive is larger than the instance accepts. Exclude files with {} or .gitignore, or \
+                 use `{bin} deploy --build local`.",
+                crate::brand::IGNORE_FILE
+            ),
+            "no_rollback_target" => format!(
+                "There is no earlier ready deployment whose images are still kept: `{bin} deployments list --status \
+                 ready`."
+            ),
+            "deployment_in_progress" => {
+                format!(
+                    "The deployment is past the point where it can be canceled, or already finished: `{bin} deployments show <id>`."
+                )
+            }
+            "deployment_not_promotable" => {
+                "Only a ready deployment whose images are still kept can be promoted.".to_owned()
+            }
+            "domain_taken" => "The hostname is already used by another service or project.".to_owned(),
+            "preview_limit" => format!(
+                "The project has as many preview environments as the instance allows; delete one with `{bin} envs \
+                 delete <name>`."
+            ),
+            "migration_changed" => {
+                "A migration that is already applied was edited. Restore it and put the change in a new file."
+                    .to_owned()
+            }
+            "tier_limit_exceeded" => {
+                "The service's tier does not allow this value; the limit is shown per field above.".to_owned()
+            }
             _ => return None,
         };
         Some(hint)
@@ -340,8 +396,7 @@ impl fmt::Display for Error {
                 }
                 f.write_str(")")?;
                 if !problem.errors.is_empty() {
-                    let fields: Vec<String> =
-                        problem.errors.iter().map(|e| format!("{}: {}", e.field, e.code)).collect();
+                    let fields: Vec<String> = problem.errors.iter().map(ToString::to_string).collect();
                     write!(f, " [{}]", fields.join(", "))?;
                 }
                 if let Some(secs) = retry_after {
@@ -502,6 +557,42 @@ mod tests {
         let body = json!({"title": "Unprocessable Entity", "status": 422, "code": "validation_failed",
             "errors": [{"field": "name", "code": "too_long"}]});
         assert!(Error::from_response(422, Some(body), None).to_string().contains("[name: too_long]"));
+    }
+
+    #[test]
+    fn tier_limits_show_the_field_and_the_limit() {
+        let body = json!({"title": "Tier limit", "status": 422, "code": "tier_limit_exceeded", "errors": [
+            {"field": "replicas", "code": "tier_limit", "limit": 1},
+            {"field": "sleep_after_s", "code": "tier_limit", "limit": null},
+            {"field": "name", "code": "too_long"}]});
+        let err = Error::from_response(422, Some(body), None);
+        assert_eq!(
+            err.to_string(),
+            "Tier limit (422 tier_limit_exceeded) [replicas: tier_limit (limit 1), sleep_after_s: tier_limit (not \
+             available on this tier), name: too_long]"
+        );
+        assert_eq!(err.exit(), Exit::Invalid);
+        assert!(err.hint().is_some());
+        for code in [
+            "builds_unavailable",
+            "compute_not_ready",
+            "no_rollback_target",
+            "deployment_in_progress",
+            "deployment_not_promotable",
+            "domain_taken",
+            "preview_limit",
+            "migration_changed",
+            "source_too_large",
+        ] {
+            let err = Error::from_response(409, Some(json!({"code": code})), None);
+            assert!(err.hint().is_some(), "{code}");
+        }
+        assert!(
+            Error::from_response(409, Some(json!({"code": "builds_unavailable"})), None)
+                .hint()
+                .unwrap()
+                .contains("--build local")
+        );
     }
 
     #[test]

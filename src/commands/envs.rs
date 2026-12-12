@@ -38,8 +38,20 @@ pub fn run(ctx: &Ctx, cmd: EnvsCmd) -> Result<Exit> {
                 ctx.out.success(&format!("Created preview environment {} ({})", display(&e.name), e.id))
             });
         }
-        EnvsCmd::Delete { environment, yes } => {
-            let env = resolver.environment(&project, Some(&environment))?;
+        EnvsCmd::Delete { environment, branch, yes } => {
+            let env = match (&environment, &branch) {
+                (Some(environment), _) => resolver.environment(&project, Some(environment))?,
+                // The preview of a branch is found by the branch the API recorded,
+                // not by rebuilding its generated name.
+                (None, Some(branch)) => client
+                    .environments(&project.id)?
+                    .value
+                    .data
+                    .into_iter()
+                    .find(|e| e.kind != "production" && e.git_branch.as_deref() == Some(branch.as_str()))
+                    .ok_or_else(|| Error::not_found(format!("no preview environment for the branch {branch:?}")))?,
+                (None, None) => return Err(Error::usage("pass an environment or --branch")),
+            };
             if !yes {
                 if !prompt::interactive() {
                     return Err(Error::usage("pass --yes to delete without a prompt"));
