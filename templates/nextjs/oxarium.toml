@@ -1,0 +1,10 @@
+# How Oxarium builds and starts this app (see `oxa deploy --help`).
+# How much runs (replicas, memory, sleep, domains) is set per environment:
+# `oxa services scale`, `oxa domains add`.
+
+[services.web]
+kind = "web"
+builder = "dockerfile"
+dockerfile = "Dockerfile"
+port = 8080
+health = { path = "/api/health" }

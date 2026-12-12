@@ -1,0 +1,22 @@
+# Two services from one repository: a static Vite front end and a Hono API.
+# How much runs (replicas, memory, sleep, domains) is set per environment:
+# `oxa services scale`, `oxa domains add`.
+
+[services.web]
+kind = "web"
+root = "web"
+builder = "dockerfile"
+dockerfile = "Dockerfile"
+port = 8080
+# The browser calls the API by its public URL, fixed at build time.
+build_env = ["VITE_API_URL"]
+health = { path = "/healthz" }
+
+[services.api]
+kind = "api"
+root = "api"
+builder = "dockerfile"
+dockerfile = "Dockerfile"
+port = 8080
+public = true
+health = { path = "/healthz" }
