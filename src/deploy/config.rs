@@ -23,7 +23,7 @@ pub const MAX_SERVICES: usize = 10;
 /// Managed variables are never visible to a build.
 const MANAGED_VARIABLES: [&str; 2] = ["DATABASE_URL", "DATABASE_MIGRATION_URL"];
 
-const SERVICE_KEYS: [&str; 17] = [
+const SERVICE_KEYS: [&str; 18] = [
     "kind",
     "root",
     "builder",
@@ -35,6 +35,8 @@ const SERVICE_KEYS: [&str; 17] = [
     "build_env",
     "health",
     "public",
+    // Serve this service under a path of another one's hostnames: checked by the control plane.
+    "mount",
     "schedule",
     "timeout_s",
     "stop_grace_s",
