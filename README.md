@@ -85,6 +85,7 @@ oxa members list                                      # tokens need the members:
 oxa db ...                                            # managed Postgres, see "Databases" below
 oxa deploy | deployments | promote | rollback | services | cron | logs | domains | migrations | init
                                                       # see "Deploy" below
+oxa import supabase | vercel | status | cutover | cancel   # see "Imports" below
 ```
 
 Values are never echoed, logged or printed; `vars set` reads stdin with one trailing newline
@@ -286,6 +287,40 @@ environment's database: `info`, `schema`, `backups`, `extensions`, read-only `qu
 refused before anything is sent. (`--workspace` keeps its meaning, the workspace selector, so
 `oxa db --workspace acme --workspace-db tunnel` opens a tunnel to acme's Workspace DB.)
 
+## Imports
+
+`oxa import` moves a Supabase project (database, auth users) and a Vercel project (variables,
+domains, settings) into a **new preview environment** of the selected project
+(`../contract/migration.md`). Production, its domains and the Workspace DB's users change only at
+the cutover, which the API always holds for a workspace owner's or admin's approval.
+
+```sh
+oxa import supabase [--ca-file supabase-ca.crt] [--vercel PROJECT [--vercel-team ID]]
+oxa import vercel PROJECT [--team ID] [--supabase] [--ca-file F]
+    [--request-cutover]                # agent mode: ask for the cutover when the verification passes
+    [--wait | --no-wait] [--timeout 30m] [--interval 3s]
+oxa import status [ID] [--wait]        # default: the project's newest import
+oxa import cutover [ID]                # always held for approval (exit 10)
+oxa import cancel [ID] [--yes]         # the preview environment stays
+```
+
+- **Secrets are never arguments.** The connection string comes from `OXA_SUPABASE_DATABASE_URL`,
+  a hidden prompt, or stdin; the Vercel token from `OXA_VERCEL_TOKEN`, a hidden prompt, or stdin
+  (only one of them can be piped). Both are checked locally first (errors never repeat them),
+  sent once in the request body and never printed. One project has one open import at a time,
+  so import Supabase and Vercel together with `--vercel` or `--supabase`.
+- On a terminal (or with `--wait`) the CLI follows the import until it is `ready`, waits for
+  approval, or ends, then prints the report: tables and rows, statements that failed, extensions
+  (installed / not allowed), RLS policies that were **not** carried over, users (importable,
+  skipped, unsupported hashes and providers), each Vercel variable's and domain's status, the
+  `web` service, the verification checks and the cutover steps. `--json` prints the API's
+  `Import`. Exit **0** ready or completed, **10** waiting for the cutover approval, **1** failed,
+  canceled, expired, or still running after `--timeout`.
+- `cutover` answers the approval to wait for (exit **10**) and says what to do next: a human
+  approves it in the dashboard, then the cutover runs as a job (`oxa approvals wait ID`,
+  `oxa import status ID --wait`). A cutover that fails returns the import to `ready` with the
+  error shown; asking again continues where it stopped.
+
 ## Deploy
 
 Every service of a deployment is an image pinned by digest. `oxa deploy` creates the deployment
@@ -482,6 +517,9 @@ Empty variables fall back to `oxa login`'s stored credentials.
 | `domains_list` | Hostnames with state and the DNS records they need | read-only |
 | `db_migration_plan` | Pending migration files and destructive statements | read-only |
 | `db_migration_apply` | Apply pending files; a destructive plan needs `allow_destructive` | destructive, idempotent |
+| `migration_import` | Import Supabase and/or Vercel into a new preview; with `request_cutover` (default true) it asks for the cutover approval when the verification passes; `wait_seconds` up to 120 (default 60) | write, open world |
+| `migration_status` | An import's state, report summary and next step; `wait_seconds` up to 120 | read-only |
+| `migration_cutover` | Ask for the cutover into production; always `held_for_approval` | destructive |
 
 Every mutating tool takes an optional `reason`. `project` and `environment` accept an id,
 slug or name and default to the link. Results are structured JSON; errors come back as tool
@@ -498,6 +536,12 @@ production write comes back `held_for_approval`; after approval the agent calls 
 call; the default (`write: false`) is read-only. An SQL error carries `sqlstate`, `position` and
 a `caret` line. There is deliberately no tool for temporary logins or tunnels, and no tool returns
 a database password (see SECURITY.md).
+
+`migration_import` takes the Supabase connection string and the Vercel token as arguments, or,
+when they are left out, reads `OXA_SUPABASE_DATABASE_URL` / `OXA_VERCEL_TOKEN` from the MCP
+server's environment so they never pass through the agent. No result contains them. An import
+waiting for its cutover approval answers `{"status": "held_for_approval", "applied_to_production":
+false, "approval_id": ...}`; nothing reaches production or DNS before a human approves.
 
 ## Development
 
@@ -528,7 +572,8 @@ client and resolver), `deploy-action/` (the GitHub Action).
 
 Tests: `tests/cli_offline.rs` and `tests/cli_db.rs` run the binary against a scripted HTTP
 server, `tests/cli_compute.rs` does the same for deployments, services, logs, domains,
-migrations and the compute MCP tools; `tests/tunnel.rs` adds a scripted WebSocket endpoint;
+migrations and the compute MCP tools; `tests/cli_imports.rs` covers `oxa import` and the migration
+MCP tools; `tests/tunnel.rs` adds a scripted WebSocket endpoint;
 `tests/e2e.rs` skips its database scenarios unless `/v1/meta` lists the `databases` feature, and
 its compute scenarios unless it lists `compute` and `OXA_E2E_IMAGE` names an image pinned by
 digest that the instance's nodes can pull and that serves HTTP on `$PORT` (`OXA_E2E_IMAGE_2`
