@@ -7,6 +7,7 @@
 mod client;
 pub mod compute;
 pub mod databases;
+pub mod imports;
 pub mod models;
 pub mod url;
 
