@@ -9,6 +9,7 @@ mod deploy;
 mod deployments;
 mod domains;
 mod envs;
+pub mod imports;
 mod init;
 mod link;
 mod logs;
@@ -105,6 +106,7 @@ pub fn run(cli: Cli, out: Output) -> Result<Exit> {
         Command::Logs(args) => logs::run(&ctx, args),
         Command::Domains(cmd) => domains::run(&ctx, cmd),
         Command::Migrations(cmd) => migrations::run(&ctx, cmd),
+        Command::Import(cmd) => imports::run(&ctx, cmd),
         Command::Init(args) => init::run(&ctx, &args),
         Command::Mcp(args) => mcp::run(&ctx, &args),
     }

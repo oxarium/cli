@@ -131,6 +131,9 @@ pub enum Command {
     /// Platform migrations of the environment's database, outside a deployment
     #[command(subcommand, visible_alias = "migration")]
     Migrations(MigrationsCmd),
+    /// Import from Supabase and Vercel into a preview, then cut over on approval
+    #[command(subcommand, visible_alias = "imports")]
+    Import(ImportCmd),
     /// Start a project from a template (writes files, calls no API)
     Init(InitArgs),
     /// Run the MCP server on stdio (for Claude Code, Cursor, Codex)
@@ -512,6 +515,93 @@ pub enum MigrationsCmd {
     /// Migrations already applied to the database
     #[command(visible_alias = "ls")]
     List,
+}
+
+const IMPORT_SECRETS: &str = "\
+Secrets are never taken as arguments. The Supabase connection string comes from
+OXA_SUPABASE_DATABASE_URL, a hidden prompt, or stdin; the Vercel token from
+OXA_VERCEL_TOKEN, a hidden prompt, or stdin (only one of them can be piped).";
+
+#[derive(Debug, Subcommand)]
+pub enum ImportCmd {
+    /// Import a Supabase database and its users into a new preview environment
+    #[command(after_help = IMPORT_SECRETS)]
+    Supabase {
+        /// Also import this Vercel project (id or name) in the same import
+        #[arg(long, value_name = "PROJECT")]
+        vercel: Option<String>,
+        /// Vercel team id, with --vercel
+        #[arg(long, value_name = "TEAM_ID", requires = "vercel")]
+        vercel_team: Option<String>,
+        #[command(flatten)]
+        start: ImportStartArgs,
+    },
+    /// Import a Vercel project's variables, domains and settings into a new preview environment
+    #[command(after_help = IMPORT_SECRETS)]
+    Vercel {
+        /// Vercel project id or name
+        #[arg(value_name = "PROJECT")]
+        vercel_project: String,
+        /// Vercel team id
+        #[arg(long, value_name = "TEAM_ID")]
+        team: Option<String>,
+        /// Also import a Supabase database in the same import
+        #[arg(long)]
+        supabase: bool,
+        #[command(flatten)]
+        start: ImportStartArgs,
+    },
+    /// An import's state and report [default: the project's newest import]
+    Status {
+        /// Import id
+        #[arg(value_name = "ID")]
+        id: Option<String>,
+        #[command(flatten)]
+        wait: ImportWaitArgs,
+    },
+    /// Ask for the cutover into production; always held for a human's approval
+    Cutover {
+        /// Import id [default: the project's newest import]
+        #[arg(value_name = "ID")]
+        id: Option<String>,
+    },
+    /// Cancel an open import (the preview environment stays)
+    Cancel {
+        /// Import id [default: the project's newest import]
+        #[arg(value_name = "ID")]
+        id: Option<String>,
+        /// Do not ask for confirmation (required without a terminal)
+        #[arg(long, short)]
+        yes: bool,
+    },
+}
+
+#[derive(Clone, Debug, Args)]
+pub struct ImportStartArgs {
+    /// PEM file of the CA that signed the database's certificate (Supabase's own CA)
+    #[arg(long, value_name = "PATH")]
+    pub ca_file: Option<PathBuf>,
+    /// Agent mode: ask for the cutover approval by itself when the verification passes
+    #[arg(long)]
+    pub request_cutover: bool,
+    #[command(flatten)]
+    pub wait: ImportWaitArgs,
+}
+
+#[derive(Clone, Debug, Args)]
+pub struct ImportWaitArgs {
+    /// Follow the import until it is ready, waits for approval or ends [default: on a terminal when starting one]
+    #[arg(long, overrides_with = "no_wait")]
+    pub wait: bool,
+    /// Do not follow the import
+    #[arg(long)]
+    pub no_wait: bool,
+    /// Stop following after this long (the import goes on)
+    #[arg(long, value_name = "DURATION", value_parser = parse_duration, default_value = "30m")]
+    pub timeout: Duration,
+    /// Time between checks
+    #[arg(long, value_name = "DURATION", value_parser = parse_duration, default_value = "3s")]
+    pub interval: Duration,
 }
 
 #[derive(Debug, Args)]
