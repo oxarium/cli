@@ -1,20 +1,17 @@
 import './style.css';
 
-// Set at build time (oxarium.toml: build_env). Locally: VITE_API_URL=http://localhost:8080 npm run dev
-const apiUrl = import.meta.env.VITE_API_URL;
+// The API answers under /api of this page's own hostname (oxarium.toml: mount). Locally,
+// `npm run dev` forwards /api to the api service on port 8080 (vite.config.js).
 const output = document.querySelector('#api');
 
 async function load() {
-  if (!apiUrl) {
-    output.textContent = 'Set VITE_API_URL to the URL of the api service and deploy again.';
-    return;
-  }
   try {
-    const response = await fetch(new URL('/hello', apiUrl));
+    const response = await fetch('/api/hello');
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const body = await response.json();
     output.textContent = `${body.message} (${body.environment})`;
   } catch (error) {
-    output.textContent = `The API at ${apiUrl} did not answer: ${error.message}`;
+    output.textContent = `The API under /api did not answer: ${error.message}`;
   }
 }
 

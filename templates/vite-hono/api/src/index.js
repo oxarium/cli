@@ -1,16 +1,16 @@
 import { serve } from '@hono/node-server';
 import { Hono } from 'hono';
-import { cors } from 'hono/cors';
 
 const app = new Hono();
 
-// The front end is another origin. Set CORS_ORIGIN to its URL to allow only that one.
-app.use('*', cors({ origin: process.env.CORS_ORIGIN ?? '*' }));
-
-// The platform's health check (oxarium.toml: health.path).
+// The platform's health check (oxarium.toml: health.path) asks the service itself.
 app.get('/healthz', (c) => c.json({ status: 'ok' }));
 
-app.get('/hello', (c) =>
+// The web service's hostname serves this API under /api (oxarium.toml: mount), and the
+// path arrives unchanged: every route lives under /api.
+const api = new Hono();
+
+api.get('/hello', (c) =>
   c.json({
     message: 'Hello from the Hono API',
     environment: process.env.OXARIUM_ENVIRONMENT ?? 'local',
@@ -18,6 +18,8 @@ app.get('/hello', (c) =>
     database: process.env.DATABASE_URL ? 'configured' : 'none',
   }),
 );
+
+app.route('/api', api);
 
 const port = Number(process.env.PORT ?? 8080);
 const server = serve({ fetch: app.fetch, port, hostname: '0.0.0.0' }, (info) => {
