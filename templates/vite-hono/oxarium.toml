@@ -8,8 +8,6 @@ root = "web"
 builder = "dockerfile"
 dockerfile = "Dockerfile"
 port = 8080
-# The browser calls the API by its public URL, fixed at build time.
-build_env = ["VITE_API_URL"]
 health = { path = "/healthz" }
 
 [services.api]
@@ -18,5 +16,9 @@ root = "api"
 builder = "dockerfile"
 dockerfile = "Dockerfile"
 port = 8080
-public = true
+# Served under /api of the web service's hostnames, so the browser sees one origin: no CORS,
+# and a session cookie set by the API belongs to the page. The path is passed on unchanged.
+mount = { service = "web", path = "/api" }
+# Reachable only through the mount (and as api.internal). Set true for a hostname of its own.
+public = false
 health = { path = "/healthz" }

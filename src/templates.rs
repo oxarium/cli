@@ -58,6 +58,7 @@ pub const TEMPLATES: [Template; 2] = [
             "web/public/healthz",
             "web/src/main.js",
             "web/src/style.css",
+            "web/vite.config.js",
         ),
     },
 ];
