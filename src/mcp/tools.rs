@@ -270,9 +270,9 @@ pub fn held(approval: &Json<Approval>) -> Value {
         "approval_id": a.id,
         "message": format!(
             "NOT applied yet. Changes to production made with an API token wait for human approval. \
-             Tell the user that approval {} ({} {}{detail} in {}/{}) must be approved by a workspace owner or \
+             Tell the user that approval {} ({} {}{detail} in {}) must be approved by a workspace owner or \
              admin in the dashboard; it expires at {}.{next}",
-            a.id, a.action, r.subject(), r.project_name, r.environment_name, a.expires_at
+            a.id, a.action, r.subject(), r.place(), a.expires_at
         ),
         "approval": approval.raw,
     })

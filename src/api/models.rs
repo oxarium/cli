@@ -124,9 +124,10 @@ pub struct Variable {
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct ApprovalResource {
-    #[serde(default)]
+    /// Empty for a workspace-level `ledger.adjust` or `billing.connection` (null in the API).
+    #[serde(default, deserialize_with = "null_as_empty")]
     pub project_name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_empty")]
     pub environment_name: String,
     /// `production` or `preview` (iteration 3; on every approval).
     #[serde(default)]
@@ -151,7 +152,21 @@ pub struct ApprovalResource {
     pub detail: Option<String>,
 }
 
+/// `null` reads as an empty string.
+fn null_as_empty<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    Ok(Option::<String>::deserialize(d)?.unwrap_or_default())
+}
+
 impl ApprovalResource {
+    /// Where it applies: `project/environment`, or `workspace` when it has no project.
+    pub fn place(&self) -> String {
+        if self.project_name.is_empty() {
+            "workspace".to_owned()
+        } else {
+            format!("{}/{}", self.project_name, self.environment_name)
+        }
+    }
+
     /// What the approval is about: the variable key, the database ref, the
     /// deployment or the service.
     pub fn subject(&self) -> String {
@@ -167,7 +182,8 @@ impl ApprovalResource {
         if let Some(id) = &self.service_id {
             return format!("service {id}");
         }
-        String::new()
+        // Money writes (billing.*, ledger.adjust): what the API says will happen.
+        self.detail.clone().unwrap_or_default()
     }
 }
 
@@ -910,6 +926,16 @@ mod tests {
         assert_eq!(resource(json!({"deployment_id": "d1"})).subject(), "deployment d1");
         assert_eq!(resource(json!({"service_id": "s1", "detail": "replicas 1 -> 3"})).subject(), "service s1");
         assert_eq!(resource(json!({"database_id": "db", "database_ref": "k3x9"})).subject(), "database k3x9");
+    }
+
+    #[test]
+    fn a_workspace_money_approval_has_no_project() {
+        let r: ApprovalResource = serde_json::from_value(json!({
+            "project_id": null, "project_name": null, "environment_id": null, "environment_name": null,
+            "environment_kind": null, "key": null, "detail": "credit 500 credit to user u1: goodwill"}))
+        .unwrap();
+        assert_eq!(r.place(), "workspace");
+        assert_eq!(r.subject(), "credit 500 credit to user u1: goodwill");
     }
 
     #[test]

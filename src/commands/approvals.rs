@@ -31,7 +31,7 @@ pub fn run(ctx: &Ctx, cmd: ApprovalsCmd) -> Result<Exit> {
                             a.status.clone(),
                             a.action.clone(),
                             a.resource.subject(),
-                            format!("{}/{}", a.resource.project_name, a.resource.environment_name),
+                            a.resource.place(),
                             a.requested_by.as_ref().map(|r| r.label()).unwrap_or_default(),
                             short_time(&a.requested_at),
                         ]
