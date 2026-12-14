@@ -520,6 +520,15 @@ Empty variables fall back to `oxa login`'s stored credentials.
 | `migration_import` | Import Supabase and/or Vercel into a new preview; with `request_cutover` (default true) it asks for the cutover approval when the verification passes; `wait_seconds` up to 120 (default 60) | write, open world |
 | `migration_status` | An import's state, report summary and next step; `wait_seconds` up to 120 | read-only |
 | `migration_cutover` | Ask for the cutover into production; always `held_for_approval` | destructive |
+| `auth_users_list` | End users of the project (default) or the workspace, by email or name prefix, status or attribute value | read-only |
+| `attribute_define` | Define a user attribute in the project (default) or the workspace | write |
+| `ledger_balance` | A ledger's balances, largest first, or one user's balance in every ledger | read-only |
+| `ledger_adjust` | Credit or debit a user's balance with a reason; repeating the same call applies once | destructive, idempotent |
+| `billing_connection_configure` | Set up a payment provider connection (test or live); credentials are write-only | destructive, idempotent, open world |
+| `billing_product_upsert` | Create a product or change the one with this key (price, entitlement, top-up, archive) | write, idempotent |
+| `billing_payments_list` | The project's payments, newest first, by environment, status, user or reference | read-only |
+| `billing_redeliver` | Send a webhook delivery to the app's backend again (same `X-Event-Id`) | write, open world |
+| `analytics_report` | A project's web analytics with sign-ins and revenue (`range` 24h–90d), or the workspace summary | read-only |
 
 Every mutating tool takes an optional `reason`. `project` and `environment` accept an id,
 slug or name and default to the link. Results are structured JSON; errors come back as tool
@@ -542,6 +551,16 @@ when they are left out, reads `OXA_SUPABASE_DATABASE_URL` / `OXA_VERCEL_TOKEN` f
 server's environment so they never pass through the agent. No result contains them. An import
 waiting for its cutover approval answers `{"status": "held_for_approval", "applied_to_production":
 false, "approval_id": ...}`; nothing reaches production or DNS before a human approves.
+
+`ledger_adjust` sends an `Idempotency-Key`: by default a hash of the workspace, ledger, user,
+direction, amount and reason, so an agent that repeats a call (after a timeout, say) moves the
+balance once. Pass `idempotency_key` to make an identical second adjustment on purpose.
+`billing_connection_configure` takes credentials as arguments or, field by field, from
+`OXA_<PROVIDER>_<FIELD>` in the server's environment (`OXA_MIDTRANS_SERVER_KEY`,
+`OXA_XENDIT_SECRET_KEY`, `OXA_XENDIT_CALLBACK_TOKEN`, `OXA_STRIPE_API_KEY`,
+`OXA_STRIPE_WEBHOOK_SECRET`); no result contains them. Adjustments, connections and products
+from a token are held for approval by the contract (`held_for_approval`); until the API
+holds them it refuses them with `403 forbidden`, which the tools return as an error.
 
 ## Development
 
