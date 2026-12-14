@@ -47,6 +47,15 @@ api.post('/auth/logout', sdk((o) => o.auth.logout()));
 // /api/billing/checkout?product=pro_monthly: creates the payment and sends the user to pay.
 api.get('/billing/checkout', sdk((o) => o.billing.checkout()));
 
+api.get('/hello', (c) =>
+  c.json({
+    message: 'Hello from the Hono API',
+    environment: process.env.OXARIUM_ENVIRONMENT ?? 'local',
+    // Set by the platform when the environment has a database; the value is never returned.
+    database: process.env.DATABASE_URL ? 'configured' : 'none',
+  }),
+);
+
 // Who is signed in and whether they paid.
 api.get('/me', async (c) => {
   if (!ox()) return c.json({ signIn: false, user: null });
