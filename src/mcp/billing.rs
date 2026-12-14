@@ -144,7 +144,7 @@ pub enum Provider {
 }
 
 impl Provider {
-    fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             Provider::Manual => "manual",
             Provider::Midtrans => "midtrans",
@@ -154,7 +154,7 @@ impl Provider {
     }
 
     /// The credential fields of the provider (`PaymentConnectionInput`).
-    fn credential_fields(self) -> &'static [&'static str] {
+    pub fn credential_fields(self) -> &'static [&'static str] {
         match self {
             Provider::Manual => &[],
             Provider::Midtrans => &["server_key"],
@@ -373,14 +373,43 @@ fn derived_key(workspace_id: &str, args: &LedgerAdjustArgs) -> String {
         Direction::Credit => "credit",
         Direction::Debit => "debit",
     };
-    let input =
-        format!("{workspace_id}\n{}\n{}\n{direction}\n{}\n{}", args.ledger, args.user_id, args.amount, args.reason);
+    let adjustment = Adjustment {
+        workspace_id,
+        ledger: &args.ledger,
+        user_id: &args.user_id,
+        direction,
+        amount: args.amount,
+        reason: &args.reason,
+        reference: None,
+    };
+    adjustment_key("mcp", &adjustment)
+}
+
+/// What identifies a balance adjustment for its derived idempotency key.
+pub struct Adjustment<'a> {
+    pub workspace_id: &'a str,
+    pub ledger: &'a str,
+    pub user_id: &'a str,
+    pub direction: &'a str,
+    pub amount: i64,
+    pub reason: &'a str,
+    pub reference: Option<&'a str>,
+}
+
+/// `<prefix>-<first 16 bytes of SHA-256 of the adjustment, hex>`: repeating the same
+/// adjustment sends the same `Idempotency-Key`, so it applies once.
+pub fn adjustment_key(prefix: &str, a: &Adjustment<'_>) -> String {
+    let mut input =
+        format!("{}\n{}\n{}\n{}\n{}\n{}", a.workspace_id, a.ledger, a.user_id, a.direction, a.amount, a.reason);
+    if let Some(reference) = a.reference {
+        input.push_str(&format!("\n{reference}"));
+    }
     let digest: String = Sha256::digest(input.as_bytes()).iter().take(16).map(|b| format!("{b:02x}")).collect();
-    format!("mcp-{digest}")
+    format!("{prefix}-{digest}")
 }
 
 /// Credentials from the arguments, else `OXA_<PROVIDER>_<FIELD>`; only the provider's own fields.
-fn credentials(provider: Provider, given: Option<&BTreeMap<String, String>>) -> Result<Option<Map<String, Value>>> {
+pub fn credentials(provider: Provider, given: Option<&BTreeMap<String, String>>) -> Result<Option<Map<String, Value>>> {
     let fields = provider.credential_fields();
     if let Some(given) = given
         && let Some(unknown) = given.keys().find(|k| !fields.contains(&k.as_str()))
@@ -411,7 +440,7 @@ fn outcome(change: Change<Json<Value>>, key: &str) -> Value {
 }
 
 /// A connection as the API answered it, with anything credential-like removed in case a future API sends it.
-fn without_secrets(mut v: Value) -> Value {
+pub fn without_secrets(mut v: Value) -> Value {
     if let Value::Object(map) = &mut v {
         map.remove("credentials");
     }
@@ -687,7 +716,7 @@ impl Backend {
                 if args.range.is_some() || args.environment.is_some() {
                     return Err(Error::invalid("range and environment are for the project report"));
                 }
-                json!({ "scope": "workspace", "report": client.workspace_summary(&self.workspace_id()?)?.raw })
+                json!({ "scope": "workspace", "report": client.workspace_summary(&self.workspace_id()?, None)?.raw })
             }
         })
     }
