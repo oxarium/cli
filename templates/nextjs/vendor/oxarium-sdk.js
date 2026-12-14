@@ -1,4 +1,4 @@
-// @oxarium/sdk 0.1.0 (d9f88aa5cb0a), server part, bundled by `node scripts/vendor-sdk.mjs` in the CLI.
+// @oxarium/sdk 0.1.0 (f41b9712e756), server part, bundled by `node scripts/vendor-sdk.mjs` in the CLI.
 // Do not edit. Once @oxarium/sdk is on npm: delete this folder and the alias, then install it.
 
 // ../sdk/src/errors.ts
@@ -722,6 +722,7 @@ function createUsers(config) {
   };
 }
 var ACCESS_TTL = 3e4;
+var ACCESS_NO_TTL = 3e3;
 var ACCESS_CACHE_SIZE = 5e3;
 function list(body) {
   return Array.isArray(body) ? body : body.data ?? [];
@@ -766,18 +767,21 @@ function createBilling(config, auth) {
     subscriptions: async (user) => list(await api(config, "GET", `/v1/users/${segment(userId(user))}/subscriptions`)),
     async hasAccess(user, entitlement) {
       const id = userId(user);
-      let entry = access.get(id);
-      if (!entry || config.now() - entry.at > ACCESS_TTL) {
-        entry = { at: config.now(), list: billing.entitlements(id) };
-        access.delete(id);
-        access.set(id, entry);
-        entry.list.catch(() => access.delete(id));
-        if (access.size > ACCESS_CACHE_SIZE) access.delete(access.keys().next().value);
-      }
-      const granted = await entry.list;
-      return granted.some(
+      const holds = (granted) => granted.some(
         (grant) => grant.entitlement === entitlement && (grant.expires_at === null || Date.parse(grant.expires_at) > config.now())
       );
+      const cached = access.get(id);
+      if (cached && config.now() - cached.at <= ACCESS_TTL) {
+        const age = config.now() - cached.at;
+        const yes = holds(await cached.list);
+        if (yes || age <= ACCESS_NO_TTL) return yes;
+      }
+      const entry = { at: config.now(), list: billing.entitlements(id) };
+      access.delete(id);
+      access.set(id, entry);
+      entry.list.catch(() => access.delete(id));
+      if (access.size > ACCESS_CACHE_SIZE) access.delete(access.keys().next().value);
+      return holds(await entry.list);
     },
     checkout(options = {}) {
       return async (input) => {
