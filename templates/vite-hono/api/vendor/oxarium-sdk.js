@@ -1,4 +1,4 @@
-// @oxarium/sdk 0.1.0 (2840659e1f85), server part, bundled by `node scripts/vendor-sdk.mjs` in the CLI.
+// @oxarium/sdk 0.1.0 (d9f88aa5cb0a), server part, bundled by `node scripts/vendor-sdk.mjs` in the CLI.
 // Do not edit. Once @oxarium/sdk is on npm: delete this folder and the alias, then install it.
 
 // ../sdk/src/errors.ts
@@ -746,6 +746,7 @@ function createBilling(config, auth) {
       });
       const url = body.checkout_url ?? body.url;
       if (!url) throw new OxariumError("network", "the checkout answer has no link");
+      if (request.user !== void 0) access.delete(userId(request.user));
       return {
         url,
         expiresAt: body.expires_at ?? body.payment?.expires_at,
