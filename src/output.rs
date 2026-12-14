@@ -155,12 +155,12 @@ impl Output {
             "variable.delete" => "delete",
             other => other,
         };
+        // A workspace-level change (ledger, ban, workspace connection) has no project.
         self.line(&format!(
-            "{} {what} {} in {}/{} is waiting for approval",
+            "{} {what} {} in {} is waiting for approval",
             paint(self.color_out, Style::Yellow, "held"),
             display(&a.resource.subject()),
-            display(&a.resource.project_name),
-            display(&a.resource.environment_name),
+            display(&a.resource.place()),
         ));
         if let Some(detail) = &a.resource.detail {
             self.line(&format!("detail       {}", display(detail)));
@@ -224,6 +224,21 @@ pub fn render_table(headers: &[&str], rows: &[Vec<String>], color: bool) -> Stri
         out.push_str(&render_row(row));
     }
     out
+}
+
+/// A JSON value as table or field text: strings as they are, null as nothing,
+/// arrays of scalars comma-separated, anything else as compact JSON.
+pub fn value_text(v: &Value) -> String {
+    match v {
+        Value::Null => String::new(),
+        Value::String(s) => s.clone(),
+        Value::Bool(b) => b.to_string(),
+        Value::Number(n) => n.to_string(),
+        Value::Array(items) if items.iter().all(|i| !i.is_array() && !i.is_object()) => {
+            items.iter().map(value_text).collect::<Vec<_>>().join(", ")
+        }
+        other => other.to_string(),
+    }
 }
 
 /// `1536` -> `1.5 KiB`.

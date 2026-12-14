@@ -2,32 +2,42 @@
 //! to the output layer. No HTTP or formatting details live here.
 
 mod agents_md;
+mod analytics;
 mod approvals;
+mod attributes;
 mod audit;
 mod auth;
+mod billing;
 pub mod db;
 mod deploy;
 mod deployments;
 mod domains;
+mod enduser_auth;
 mod envs;
 pub mod imports;
 mod init;
+mod ledger;
 mod link;
 mod logs;
 mod members;
 mod migrations;
 mod projects;
 mod services;
+mod users;
 mod vars;
 mod workspaces;
 
+use serde_json::Value;
+
+use crate::api::models::Page;
 use crate::api::{Client, Json};
 use crate::cli::{Cli, Command, GlobalArgs, PageArgs};
 use crate::config;
 use crate::config::link::Linked;
-use crate::context::Resolver;
-use crate::error::{Exit, Result};
+use crate::context::{ProjectRef, Resolver};
+use crate::error::{Error, Exit, Result};
 use crate::output::Output;
+use crate::prompt;
 use crate::{api, mcp};
 
 /// What every command gets: parsed global flags and the output channel.
@@ -70,6 +80,35 @@ impl Session {
     pub fn resolver(&self) -> Resolver<'_> {
         Resolver::new(&self.client, self.linked.as_ref().map(|l| &l.link))
     }
+
+    /// The project of `--project` or the link, when there is one; `None` otherwise.
+    pub fn optional_project(&self, global: &GlobalArgs) -> Result<Option<ProjectRef>> {
+        if global.project.is_none() && self.linked.is_none() {
+            return Ok(None);
+        }
+        self.resolver().project(global.project.as_deref(), global.workspace.as_deref()).map(Some)
+    }
+}
+
+/// A page the API client returns as plain JSON, typed for [`api::collect_pages`].
+pub fn value_page(page: Json<Value>) -> Result<Json<Page<Value>>> {
+    let value = serde_json::from_value(page.raw.clone())
+        .map_err(|e| Error::invalid_response(format!("unexpected response shape: {e}")))?;
+    Ok(Json { value, raw: page.raw })
+}
+
+/// Asks `question` on a terminal unless `yes`; without a terminal `--yes` is required.
+pub fn confirm_or_yes(yes: bool, question: &str, cancelled: &str) -> Result<()> {
+    if yes {
+        return Ok(());
+    }
+    if !prompt::interactive() {
+        return Err(Error::usage("pass --yes to do this without a prompt"));
+    }
+    if !prompt::confirm(question)? {
+        return Err(Error::usage(format!("cancelled; {cancelled}")));
+    }
+    Ok(())
 }
 
 /// The nearest `.oxa/project.json` from the working directory.
@@ -97,6 +136,12 @@ pub fn run(cli: Cli, out: Output) -> Result<Exit> {
         Command::Approvals(cmd) => approvals::run(&ctx, cmd),
         Command::Audit(cmd) => audit::run(&ctx, cmd),
         Command::Members(cmd) => members::run(&ctx, cmd),
+        Command::Users(cmd) => users::run(&ctx, cmd),
+        Command::Attributes(cmd) => attributes::run(&ctx, cmd),
+        Command::Auth(cmd) => enduser_auth::run(&ctx, cmd),
+        Command::Ledger(cmd) => ledger::run(&ctx, cmd),
+        Command::Billing(cmd) => billing::run(&ctx, cmd),
+        Command::Analytics(args) => analytics::run(&ctx, &args),
         Command::Db(args) => db::run(&ctx, args),
         Command::Deploy(args) => deploy::run(&ctx, args),
         Command::Deployments(cmd) => deployments::run(&ctx, cmd),

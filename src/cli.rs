@@ -91,6 +91,23 @@ pub enum Command {
     /// Workspace members
     #[command(subcommand, visible_alias = "member")]
     Members(MembersCmd),
+    /// End users: the people who sign in to the workspace's apps
+    #[command(subcommand, visible_alias = "user")]
+    Users(UsersCmd),
+    /// Attribute definitions of end users
+    #[command(subcommand, visible_alias = "attribute")]
+    Attributes(AttributesCmd),
+    /// End-user sign-in settings of the workspace and the project
+    #[command(subcommand)]
+    Auth(AuthCmd),
+    /// Ledgers: balances and adjustments by hand
+    #[command(subcommand, visible_alias = "ledgers")]
+    Ledger(LedgerCmd),
+    /// Payments: connections, products, payments, webhook redelivery
+    #[command(subcommand)]
+    Billing(BillingCmd),
+    /// Web analytics of the project (with sign-ups and revenue), or the workspace summary
+    Analytics(AnalyticsArgs),
     /// Managed Postgres: one database per environment
     #[command(visible_aliases = ["database", "databases"])]
     Db(DbArgs),
@@ -842,6 +859,638 @@ pub enum MembersCmd {
     List,
 }
 
+// ---------------------------------------------------------------- end users, sign-in, billing
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum EndUserStatus {
+    Active,
+    Banned,
+}
+
+impl EndUserStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Banned => "banned",
+        }
+    }
+}
+
+#[derive(Debug, Subcommand)]
+pub enum UsersCmd {
+    /// List the people who use the project (or, with --workspace-wide, the whole workspace)
+    #[command(visible_alias = "ls")]
+    List {
+        /// Every person of the workspace instead of the project's
+        #[arg(long)]
+        workspace_wide: bool,
+        /// Prefix of the email or the name
+        #[arg(long, value_name = "PREFIX")]
+        search: Option<String>,
+        /// Only active or banned people
+        #[arg(long, value_enum)]
+        status: Option<EndUserStatus>,
+        /// Attribute name; with --value
+        #[arg(long, value_name = "NAME", requires = "value")]
+        attribute: Option<String>,
+        /// Exact attribute value (as text); with --attribute
+        #[arg(long, value_name = "VALUE", requires = "attribute")]
+        value: Option<String>,
+        #[command(flatten)]
+        page: PageArgs,
+    },
+    /// One person: projects used, attributes, open sessions
+    #[command(visible_alias = "get")]
+    Show {
+        /// User id or email
+        user: String,
+    },
+    /// Ban a person from every project (--reason is required; a token's request waits for approval)
+    Ban {
+        /// User id or email
+        user: String,
+    },
+    /// Lift a ban (a token's request waits for approval)
+    Unban {
+        /// User id or email
+        user: String,
+    },
+    /// Sign the person out everywhere (sessions and refresh tokens)
+    #[command(name = "sign-out")]
+    SignOut {
+        /// User id or email
+        user: String,
+    },
+    /// Everything stored about the person, as JSON (human-only in the API)
+    Export {
+        /// User id or email
+        user: String,
+        /// Write to this file (created private to you) instead of stdout
+        #[arg(long, value_name = "PATH")]
+        out: Option<PathBuf>,
+    },
+    /// Erase the person from the whole workspace (human-only in the API; cannot be undone)
+    #[command(visible_alias = "rm")]
+    Delete {
+        /// User id or email
+        user: String,
+        /// Do not ask for confirmation (required without a terminal)
+        #[arg(long, short)]
+        yes: bool,
+    },
+    /// Set attribute values: name=value (JSON when it parses, otherwise text); `name=` clears one
+    Set {
+        /// User id or email
+        user: String,
+        /// name=value pairs
+        #[arg(required = true, value_name = "NAME=VALUE")]
+        values: Vec<String>,
+        /// Also write the project's own attributes (sends the project id)
+        #[arg(long)]
+        project_scope: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum AttributeKind {
+    String,
+    Number,
+    Boolean,
+    Enum,
+    Date,
+    Json,
+}
+
+impl AttributeKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::String => "string",
+            Self::Number => "number",
+            Self::Boolean => "boolean",
+            Self::Enum => "enum",
+            Self::Date => "date",
+            Self::Json => "json",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum WritableBy {
+    /// The app's backend (secret key)
+    Backend,
+    /// The person themselves
+    User,
+}
+
+impl WritableBy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Backend => "backend",
+            Self::User => "user",
+        }
+    }
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AttributesCmd {
+    /// Definitions the project sees (its own and the workspace's)
+    #[command(visible_alias = "ls")]
+    List {
+        /// Only the workspace's definitions
+        #[arg(long)]
+        workspace_wide: bool,
+    },
+    /// Define an attribute of the project (or, with --workspace-wide, of the workspace)
+    Define {
+        /// Name: a-z, 0-9 and _, starting with a letter (max 40)
+        name: String,
+        #[arg(long = "type", value_enum, value_name = "TYPE")]
+        kind: AttributeKind,
+        /// Define it for the whole workspace (admin)
+        #[arg(long)]
+        workspace_wide: bool,
+        /// Who may write values [default: backend]
+        #[arg(long, value_enum)]
+        writable_by: Option<WritableBy>,
+        /// Put the value in the session token
+        #[arg(long)]
+        in_session: bool,
+        /// Value a person has until one is written (JSON, e.g. '"free"' or 0)
+        #[arg(long, value_name = "JSON")]
+        default: Option<String>,
+        /// Validation rules as a JSON object: options, min, max, max_length, pattern
+        #[arg(long, value_name = "JSON")]
+        rules: Option<String>,
+    },
+    /// Change who writes, the session flag, the default or the rules of an attribute
+    Update {
+        /// Attribute name
+        name: String,
+        /// Look the name up among the workspace's definitions
+        #[arg(long)]
+        workspace_wide: bool,
+        #[arg(long, value_enum)]
+        writable_by: Option<WritableBy>,
+        /// Put the value in the session token
+        #[arg(long, conflicts_with = "not_in_session")]
+        in_session: bool,
+        /// Stop putting the value in the session token
+        #[arg(long)]
+        not_in_session: bool,
+        /// New default (JSON; null removes it)
+        #[arg(long, value_name = "JSON")]
+        default: Option<String>,
+        /// New validation rules (JSON object)
+        #[arg(long, value_name = "JSON")]
+        rules: Option<String>,
+    },
+    /// Delete a definition and every stored value (human-only in the API)
+    #[command(visible_alias = "rm")]
+    Delete {
+        /// Attribute name
+        name: String,
+        /// Look the name up among the workspace's definitions
+        #[arg(long)]
+        workspace_wide: bool,
+        /// Do not ask for confirmation (required without a terminal)
+        #[arg(long, short)]
+        yes: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, ValueEnum)]
+pub enum SignInMethod {
+    Google,
+    EmailCode,
+    Password,
+}
+
+impl SignInMethod {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Google => "google",
+            Self::EmailCode => "email_code",
+            Self::Password => "password",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum SignupMode {
+    Open,
+    InviteOnly,
+}
+
+impl SignupMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::InviteOnly => "invite_only",
+        }
+    }
+}
+
+const AUTH_SECRETS: &str = "\
+Secrets are never taken as arguments. With --google-client-secret the secret comes from
+OXA_GOOGLE_CLIENT_SECRET, a hidden prompt, or stdin; with --smtp-password the password from
+OXA_SMTP_PASSWORD, a hidden prompt, or stdin (only one of them can be piped). Without the flag
+the stored secret is kept.";
+
+#[derive(Debug, Subcommand)]
+pub enum AuthCmd {
+    /// Sign-in settings of the workspace, and of the project when one is selected
+    #[command(visible_alias = "get")]
+    Show,
+    /// Turn end-user sign-in on for the workspace (admin; human-only)
+    Enable,
+    /// Turn end-user sign-in off for the workspace (admin; human-only)
+    Disable,
+    /// Change the workspace's sign-in settings; everything not given is kept
+    #[command(after_help = AUTH_SECRETS)]
+    Configure(AuthConfigureArgs),
+    /// Change the project's branding, methods turned off and redirect URIs
+    Project(ProjectAuthArgs),
+    /// New secret key for the environment's backend; the old one stays valid 24 hours
+    #[command(name = "rotate-key")]
+    RotateKey {
+        /// Do not ask for confirmation (required without a terminal)
+        #[arg(long, short)]
+        yes: bool,
+    },
+}
+
+#[derive(Debug, Default, Args)]
+pub struct AuthConfigureArgs {
+    /// Who may create an account
+    #[arg(long, value_enum)]
+    pub signup: Option<SignupMode>,
+    /// Sign-in host slug (only while the workspace has no users)
+    #[arg(long, value_name = "SLUG")]
+    pub slug: Option<String>,
+    /// Custom sign-in domain
+    #[arg(long, value_name = "HOST", conflicts_with = "remove_custom_domain")]
+    pub custom_domain: Option<String>,
+    /// Go back to the platform's sign-in host
+    #[arg(long)]
+    pub remove_custom_domain: bool,
+    /// Turn a sign-in method on (repeatable)
+    #[arg(long, value_enum, value_name = "METHOD")]
+    pub enable_method: Vec<SignInMethod>,
+    /// Turn a sign-in method off (repeatable)
+    #[arg(long, value_enum, value_name = "METHOD")]
+    pub disable_method: Vec<SignInMethod>,
+    /// Google OAuth client id
+    #[arg(long, value_name = "ID")]
+    pub google_client_id: Option<String>,
+    /// Set a new Google client secret (read from the environment, a prompt or stdin)
+    #[arg(long)]
+    pub google_client_secret: bool,
+    /// Sender address, e.g. 'Shop <login@shop.example>'
+    #[arg(long, value_name = "FROM")]
+    pub sender_from: Option<String>,
+    #[arg(long, value_name = "HOST")]
+    pub smtp_host: Option<String>,
+    #[arg(long, value_name = "PORT", value_parser = parse_smtp_port)]
+    pub smtp_port: Option<u16>,
+    #[arg(long, value_name = "USER")]
+    pub smtp_username: Option<String>,
+    /// Set a new SMTP password (read from the environment, a prompt or stdin)
+    #[arg(long)]
+    pub smtp_password: bool,
+    /// Send mail with the instance's sender again (drops the workspace's SMTP settings)
+    #[arg(long, conflicts_with_all = ["sender_from", "smtp_host", "smtp_port", "smtp_username", "smtp_password"])]
+    pub instance_sender: bool,
+}
+
+#[derive(Debug, Default, Args)]
+pub struct ProjectAuthArgs {
+    /// Hide a workspace method for this project (repeatable)
+    #[arg(long, value_enum, value_name = "METHOD")]
+    pub disable_method: Vec<SignInMethod>,
+    /// Show a method again (repeatable)
+    #[arg(long, value_enum, value_name = "METHOD")]
+    pub enable_method: Vec<SignInMethod>,
+    /// Name on the sign-in page
+    #[arg(long, value_name = "NAME")]
+    pub app_name: Option<String>,
+    /// Accent color, #rrggbb
+    #[arg(long, value_name = "COLOR")]
+    pub accent: Option<String>,
+    /// Register a redirect URI (exact match; repeatable)
+    #[arg(long, value_name = "URI")]
+    pub add_redirect_uri: Vec<String>,
+    /// Remove a registered redirect URI (repeatable)
+    #[arg(long, value_name = "URI")]
+    pub remove_redirect_uri: Vec<String>,
+}
+
+fn parse_smtp_port(s: &str) -> Result<u16, String> {
+    match s.parse::<u16>() {
+        Ok(port @ (465 | 587 | 2525)) => Ok(port),
+        _ => Err("expected 465, 587 or 2525".to_owned()),
+    }
+}
+
+#[derive(Debug, Subcommand)]
+pub enum LedgerCmd {
+    /// Ledgers of the workspace with their totals
+    #[command(visible_alias = "ls")]
+    List,
+    /// One person's balance in every ledger (or in one)
+    Balance {
+        /// User id or email
+        user: String,
+        /// Only this ledger
+        #[arg(long, value_name = "NAME")]
+        ledger: Option<String>,
+    },
+    /// Balances of a ledger, largest first
+    Balances {
+        /// Ledger name
+        ledger: String,
+        #[command(flatten)]
+        page: PageArgs,
+    },
+    /// Credit or debit a balance by hand (--reason is required; a token's request waits for approval)
+    #[command(group(ArgGroup::new("direction").required(true).args(["credit", "debit"])))]
+    Adjust {
+        /// Ledger name
+        ledger: String,
+        /// User id or email
+        user: String,
+        /// Add this many of the ledger's smallest unit
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(i64).range(1..=999_999_999_999))]
+        credit: Option<i64>,
+        /// Take this many of the ledger's smallest unit
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(i64).range(1..=999_999_999_999))]
+        debit: Option<i64>,
+        /// Your own reference for the entry
+        #[arg(long, value_name = "REF")]
+        reference: Option<String>,
+        /// Idempotency-Key (8-100 characters) [default: derived from the adjustment, so a retry applies once]
+        #[arg(long, value_name = "KEY")]
+        key: Option<String>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum PaymentProvider {
+    Manual,
+    Midtrans,
+    Xendit,
+    Stripe,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum PaymentMode {
+    Test,
+    Live,
+}
+
+impl PaymentMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Test => "test",
+            Self::Live => "live",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum PaymentMethod {
+    Qris,
+    VirtualAccount,
+    Ewallet,
+    Card,
+    ManualTransfer,
+}
+
+impl PaymentMethod {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Qris => "qris",
+            Self::VirtualAccount => "virtual_account",
+            Self::Ewallet => "ewallet",
+            Self::Card => "card",
+            Self::ManualTransfer => "manual_transfer",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum PaymentStatus {
+    Pending,
+    AwaitingReview,
+    Paid,
+    Failed,
+    Expired,
+    Refunded,
+    PartiallyRefunded,
+}
+
+impl PaymentStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::AwaitingReview => "awaiting_review",
+            Self::Paid => "paid",
+            Self::Failed => "failed",
+            Self::Expired => "expired",
+            Self::Refunded => "refunded",
+            Self::PartiallyRefunded => "partially_refunded",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum ProductKind {
+    OneTime,
+    Subscription,
+    TopUp,
+}
+
+impl ProductKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::OneTime => "one_time",
+            Self::Subscription => "subscription",
+            Self::TopUp => "top_up",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum BillingInterval {
+    Month,
+    Year,
+}
+
+impl BillingInterval {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Month => "month",
+            Self::Year => "year",
+        }
+    }
+}
+
+const BILLING_SECRETS: &str = "\
+Credentials are never taken as arguments: they come from OXA_<PROVIDER>_<FIELD>, e.g.
+OXA_MIDTRANS_SERVER_KEY; OXA_XENDIT_SECRET_KEY and OXA_XENDIT_CALLBACK_TOKEN; OXA_STRIPE_API_KEY
+and OXA_STRIPE_WEBHOOK_SECRET (optional). With none set, the stored credentials are kept.";
+
+#[derive(Debug, Subcommand)]
+pub enum BillingCmd {
+    /// Payment connections of the project (its own and the ones in effect)
+    Connections {
+        /// The workspace's default connections instead
+        #[arg(long)]
+        workspace_wide: bool,
+    },
+    /// Configure a payment connection (a token's request waits for approval)
+    #[command(after_help = BILLING_SECRETS)]
+    Connect {
+        #[arg(value_enum)]
+        provider: PaymentProvider,
+        #[arg(value_enum)]
+        mode: PaymentMode,
+        /// Payment methods to offer, comma-separated [default: what the provider supports]
+        #[arg(long, value_enum, value_delimiter = ',', value_name = "METHOD")]
+        methods: Vec<PaymentMethod>,
+        /// Configure the workspace's default connection instead of the project's own
+        #[arg(long)]
+        workspace_wide: bool,
+        /// Keep it configured but turned off
+        #[arg(long)]
+        disable: bool,
+        /// manual: bank name customers pay into
+        #[arg(long, value_name = "NAME", requires_all = ["bank_account", "bank_holder"])]
+        bank_name: Option<String>,
+        /// manual: account number
+        #[arg(long, value_name = "NUMBER", requires = "bank_name")]
+        bank_account: Option<String>,
+        /// manual: account holder
+        #[arg(long, value_name = "NAME", requires = "bank_name")]
+        bank_holder: Option<String>,
+    },
+    /// Products and prices
+    #[command(subcommand, visible_alias = "product")]
+    Products(ProductsCmd),
+    /// Payments, newest first
+    Payments {
+        #[arg(long, value_enum)]
+        status: Option<PaymentStatus>,
+        /// Prefix of the reference or the customer's email
+        #[arg(long, value_name = "TEXT")]
+        search: Option<String>,
+        /// Only this person's payments (id or email)
+        #[arg(long, value_name = "USER")]
+        user: Option<String>,
+        #[command(flatten)]
+        page: PageArgs,
+    },
+    /// Send a payment's failed webhook deliveries again (the same event id)
+    Redeliver {
+        /// Payment id or reference
+        payment: String,
+        /// Every delivery of the payment, not only the failed ones
+        #[arg(long)]
+        all: bool,
+    },
+}
+
+#[derive(Debug, Default, Args)]
+pub struct ProductFields {
+    #[arg(long, value_name = "TEXT")]
+    pub description: Option<String>,
+    /// Price in the currency's minor unit (IDR: 150000 = Rp150.000)
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(i64).range(1..=999_999_999_999))]
+    pub amount: Option<i64>,
+    /// subscription: billing interval
+    #[arg(long, value_enum)]
+    pub interval: Option<BillingInterval>,
+    /// What hasAccess(user, …) checks once paid
+    #[arg(long, value_name = "NAME")]
+    pub entitlement: Option<String>,
+    /// one_time: days of access [default: forever]
+    #[arg(long, value_name = "DAYS", value_parser = clap::value_parser!(u32).range(1..))]
+    pub access_days: Option<u32>,
+    /// subscription: days of access after a failed renewal (0-7)
+    #[arg(long, value_name = "DAYS", value_parser = clap::value_parser!(u32).range(0..=7))]
+    pub grace_days: Option<u32>,
+    /// top_up: JSON, e.g. '{"ledger":"credits","credit":100}'
+    #[arg(long, value_name = "JSON")]
+    pub top_up: Option<String>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ProductsCmd {
+    /// Every product, archived ones included
+    #[command(visible_alias = "ls")]
+    List,
+    /// Create a product (a token's request waits for approval)
+    Create {
+        /// What the SDK names, e.g. pro_monthly
+        key: String,
+        #[arg(long, value_enum)]
+        kind: ProductKind,
+        /// Display name
+        #[arg(long, value_name = "NAME")]
+        name: String,
+        #[command(flatten)]
+        fields: ProductFields,
+    },
+    /// Change a product; a new price makes a new price version
+    Update {
+        /// Product key
+        key: String,
+        /// Display name
+        #[arg(long, value_name = "NAME")]
+        name: Option<String>,
+        #[command(flatten)]
+        fields: ProductFields,
+        /// Stop selling it (existing payments keep it)
+        #[arg(long, conflicts_with = "unarchive")]
+        archive: bool,
+        /// Sell it again
+        #[arg(long)]
+        unarchive: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum AnalyticsRange {
+    #[value(name = "24h")]
+    Day,
+    #[value(name = "7d")]
+    Week,
+    #[value(name = "30d")]
+    Month,
+    #[value(name = "90d")]
+    Quarter,
+}
+
+impl AnalyticsRange {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Day => "24h",
+            Self::Week => "7d",
+            Self::Month => "30d",
+            Self::Quarter => "90d",
+        }
+    }
+}
+
+#[derive(Debug, Args)]
+pub struct AnalyticsArgs {
+    /// Time range [default: 7d; the workspace summary: 30d, and only 7d or 30d]
+    #[arg(long, value_enum)]
+    pub range: Option<AnalyticsRange>,
+    /// The workspace summary across its projects instead of the project's analytics
+    #[arg(long)]
+    pub workspace_wide: bool,
+}
+
 /// `10m`, `90s`, `1h30m`; a bare number is seconds.
 pub fn parse_duration(s: &str) -> Result<Duration, String> {
     crate::timeutil::parse_duration(s)
@@ -1311,6 +1960,58 @@ mod tests {
             &["domains", "add", "shop.example.com"],
             &["envs", "delete"],
             &["envs", "delete", "pr-1", "--branch", "x"],
+        ] {
+            assert!(parse(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn end_user_and_billing_commands() {
+        for ok in [
+            &["users", "list", "--workspace-wide", "--search", "ana", "--status", "active", "--all"][..],
+            &["users", "show", "ana@example.com"],
+            &["users", "ban", "ana@example.com", "--reason", "spam"],
+            &["users", "sign-out", "u"],
+            &["users", "export", "u", "--out", "ana.json"],
+            &["users", "set", "u", "a=1", "b=", "--project-scope"],
+            &["attributes", "define", "plan", "--type", "enum", "--writable-by", "user", "--in-session"],
+            &["attributes", "update", "plan", "--not-in-session", "--default", "null"],
+            &["attributes", "rm", "plan", "-y"],
+            &["auth", "show"],
+            &["auth", "configure", "--enable-method", "email-code", "--smtp-port", "587", "--smtp-password"],
+            &["auth", "project", "--add-redirect-uri", "https://a/cb", "--app-name", "Shop"],
+            &["auth", "rotate-key", "--yes"],
+            &["ledger", "adjust", "credits", "u", "--debit", "5", "--reason", "x", "--key", "k1234567"],
+            &["ledger", "balances", "credits", "--limit", "10"],
+            &[
+                "billing",
+                "connect",
+                "manual",
+                "test",
+                "--bank-name",
+                "BCA",
+                "--bank-account",
+                "1",
+                "--bank-holder",
+                "A",
+            ],
+            &["billing", "products", "create", "pro", "--kind", "subscription", "--name", "Pro", "--amount", "1"],
+            &["billing", "payments", "--status", "awaiting-review"],
+            &["analytics", "--range", "24h"],
+        ] {
+            assert!(parse(ok).is_ok(), "{ok:?}: {:?}", parse(ok).err().map(|e| e.to_string()));
+        }
+        for bad in [
+            &["users", "set", "u"][..],
+            &["users", "list", "--value", "x"],
+            &["ledger", "adjust", "credits", "u", "--reason", "x"],
+            &["ledger", "adjust", "credits", "u", "--credit", "0"],
+            &["auth", "configure", "--smtp-port", "25"],
+            &["auth", "configure", "--instance-sender", "--smtp-host", "h"],
+            &["attributes", "update", "plan", "--in-session", "--not-in-session"],
+            &["billing", "connect", "manual", "test", "--bank-name", "BCA"],
+            &["billing", "products", "update", "pro", "--archive", "--unarchive"],
+            &["analytics", "--range", "1y"],
         ] {
             assert!(parse(bad).is_err(), "{bad:?}");
         }

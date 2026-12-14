@@ -3,7 +3,7 @@
 //! Results stay JSON (`Json<Value>`): the tools hand them to the agent as
 //! the API answered them.
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::url::{id_segment, query_string};
 use super::{Change, Client, Json, Method, RequestOptions};
@@ -186,10 +186,145 @@ impl Client {
         self.get(&format!("/v1/projects/{}/analytics{query}", id_segment("project", project_id)?))
     }
 
-    /// `GET /v1/workspaces/{id}/summary`: the workspace across its projects.
-    pub fn workspace_summary(&self, workspace_id: &str) -> Result<Json<Value>> {
-        self.get(&format!("/v1/workspaces/{}/summary", id_segment("workspace", workspace_id)?))
+    /// `GET /v1/workspaces/{id}/summary`: the workspace across its projects (`range` 7d or 30d).
+    pub fn workspace_summary(&self, workspace_id: &str, range: Option<&str>) -> Result<Json<Value>> {
+        let query = query_string(&[("range", range)]);
+        self.get(&format!("/v1/workspaces/{}/summary{query}", id_segment("workspace", workspace_id)?))
     }
+
+    // ------------------------------------------------------------ end users
+
+    /// `GET /v1/workspaces/{id}/users/{user_id}`: one person; `project_id` adds that project's attributes.
+    pub fn end_user(&self, workspace_id: &str, user_id: &str, project_id: Option<&str>) -> Result<Json<Value>> {
+        let query = query_string(&[("project_id", project_id)]);
+        self.get(&format!("{}{query}", user_path(workspace_id, user_id)?))
+    }
+
+    /// `POST …/users/{user_id}/ban` `{ reason }`: applied or held for approval (`user.ban`).
+    pub fn ban_user(&self, workspace_id: &str, user_id: &str, reason: &str) -> Result<Change<Json<Value>>> {
+        let path = format!("{}/ban", user_path(workspace_id, user_id)?);
+        let options = RequestOptions { reason: Some(reason), ..RequestOptions::default() };
+        self.change_json(Method::Post, &path, Some(&json!({ "reason": reason })), &options)
+    }
+
+    /// `POST …/users/{user_id}/unban`: applied or held for approval (`user.unban`).
+    pub fn unban_user(&self, workspace_id: &str, user_id: &str, reason: Option<&str>) -> Result<Change<Json<Value>>> {
+        let path = format!("{}/unban", user_path(workspace_id, user_id)?);
+        self.change_json(Method::Post, &path, None, &RequestOptions { reason, ..RequestOptions::default() })
+    }
+
+    /// `POST …/users/{user_id}/sessions/revoke` (`204`): signed out everywhere.
+    pub fn revoke_user_sessions(&self, workspace_id: &str, user_id: &str, reason: Option<&str>) -> Result<()> {
+        let path = format!("{}/sessions/revoke", user_path(workspace_id, user_id)?);
+        self.send(Method::Post, &path, None, reason).map(drop)
+    }
+
+    /// `GET …/users/{user_id}/export`: everything stored about the person.
+    pub fn export_user(&self, workspace_id: &str, user_id: &str) -> Result<Json<Value>> {
+        self.get(&format!("{}/export", user_path(workspace_id, user_id)?))
+    }
+
+    /// `DELETE …/users/{user_id}` `{ confirm_email }` (`204`).
+    pub fn delete_user(
+        &self,
+        workspace_id: &str,
+        user_id: &str,
+        confirm_email: &str,
+        reason: Option<&str>,
+    ) -> Result<()> {
+        let path = user_path(workspace_id, user_id)?;
+        self.send(Method::Delete, &path, Some(&json!({ "confirm_email": confirm_email })), reason).map(drop)
+    }
+
+    /// `PATCH …/users/{user_id}/attributes`: set values, `null` clears one.
+    pub fn set_user_attributes(
+        &self,
+        workspace_id: &str,
+        user_id: &str,
+        project_id: Option<&str>,
+        values: &Value,
+        reason: Option<&str>,
+    ) -> Result<Json<Value>> {
+        let query = query_string(&[("project_id", project_id)]);
+        let path = format!("{}/attributes{query}", user_path(workspace_id, user_id)?);
+        self.write(Method::Patch, &path, values, reason)
+    }
+
+    // ------------------------------------------------------------ attributes
+
+    /// `GET …/attributes`: a project sees its own and the workspace's.
+    pub fn attributes(&self, scope: Scope<'_>) -> Result<Json<Value>> {
+        self.get(&format!("{}/attributes", scope.prefix()?))
+    }
+
+    /// `PATCH /v1/attributes/{id}`.
+    pub fn update_attribute(&self, attribute_id: &str, body: &Value, reason: Option<&str>) -> Result<Json<Value>> {
+        let path = format!("/v1/attributes/{}", id_segment("attribute", attribute_id)?);
+        self.write(Method::Patch, &path, body, reason)
+    }
+
+    /// `DELETE /v1/attributes/{id}` `{ confirm_name }` (`204`): the definition and every value.
+    pub fn delete_attribute(&self, attribute_id: &str, confirm_name: &str, reason: Option<&str>) -> Result<()> {
+        let path = format!("/v1/attributes/{}", id_segment("attribute", attribute_id)?);
+        self.send(Method::Delete, &path, Some(&json!({ "confirm_name": confirm_name })), reason).map(drop)
+    }
+
+    // ------------------------------------------------------------ sign-in settings
+
+    /// `GET /v1/workspaces/{id}/auth`.
+    pub fn workspace_auth(&self, workspace_id: &str) -> Result<Json<Value>> {
+        self.get(&format!("/v1/workspaces/{}/auth", id_segment("workspace", workspace_id)?))
+    }
+
+    /// `PUT /v1/workspaces/{id}/auth`: the whole document (secrets left out are kept).
+    pub fn put_workspace_auth(&self, workspace_id: &str, body: &Value, reason: Option<&str>) -> Result<Json<Value>> {
+        let path = format!("/v1/workspaces/{}/auth", id_segment("workspace", workspace_id)?);
+        self.write(Method::Put, &path, body, reason)
+    }
+
+    /// `GET /v1/projects/{id}/auth`.
+    pub fn project_auth(&self, project_id: &str) -> Result<Json<Value>> {
+        self.get(&format!("/v1/projects/{}/auth", id_segment("project", project_id)?))
+    }
+
+    /// `PATCH /v1/projects/{id}/auth`.
+    pub fn patch_project_auth(&self, project_id: &str, body: &Value, reason: Option<&str>) -> Result<Json<Value>> {
+        let path = format!("/v1/projects/{}/auth", id_segment("project", project_id)?);
+        self.write(Method::Patch, &path, body, reason)
+    }
+
+    /// `POST /v1/environments/{id}/auth/secret-key/rotate`: the new key, shown once.
+    pub fn rotate_secret_key(&self, environment_id: &str, reason: Option<&str>) -> Result<Json<Value>> {
+        let path = format!("/v1/environments/{}/auth/secret-key/rotate", id_segment("environment", environment_id)?);
+        let response = self.send(Method::Post, &path, None, reason)?;
+        let raw = response.body.ok_or_else(|| crate::error::Error::invalid_response("empty response body"))?;
+        Ok(Json { value: raw.clone(), raw })
+    }
+
+    // ------------------------------------------------------------ ledgers, connections, payments
+
+    /// `GET /v1/workspaces/{id}/ledgers`: definitions with totals.
+    pub fn ledgers(&self, workspace_id: &str) -> Result<Json<Value>> {
+        self.get(&format!("/v1/workspaces/{}/ledgers", id_segment("workspace", workspace_id)?))
+    }
+
+    /// `GET …/billing/connections` (never with credentials).
+    pub fn connections(&self, scope: Scope<'_>) -> Result<Json<Value>> {
+        self.get(&format!("{}/billing/connections", scope.prefix()?))
+    }
+
+    /// `GET /v1/projects/{id}/payments/{payment_id}`: with its events and webhook deliveries.
+    pub fn payment(&self, project_id: &str, payment_id: &str) -> Result<Json<Value>> {
+        self.get(&format!(
+            "/v1/projects/{}/payments/{}",
+            id_segment("project", project_id)?,
+            id_segment("payment", payment_id)?
+        ))
+    }
+}
+
+fn user_path(workspace_id: &str, user_id: &str) -> Result<String> {
+    Ok(format!("/v1/workspaces/{}/users/{}", id_segment("workspace", workspace_id)?, id_segment("user", user_id)?))
 }
 
 /// A ledger name (`^[a-z][a-z0-9_]{0,29}$`).
