@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use super::Ctx;
-use crate::api::imports::{Import, ImportRequest, SupabaseSource, VercelSource};
+use crate::api::imports::{BiomeSource, Import, ImportRequest, SupabaseSource, VercelSource};
 use crate::api::models::Approval;
 use crate::api::{Client, Json, Secret};
 use crate::brand;
@@ -25,6 +25,7 @@ use crate::sanitize::display;
 
 /// Environment variables (after the brand prefix) the secrets may come from.
 pub const SUPABASE_URL_ENV: &str = "SUPABASE_DATABASE_URL";
+pub const BIOME_URL_ENV: &str = "BIOME_DATABASE_URL";
 pub const VERCEL_TOKEN_ENV: &str = "VERCEL_TOKEN";
 /// The contract's limits.
 const DATABASE_URL_MAX: usize = 2000;
@@ -36,10 +37,18 @@ pub fn run(ctx: &Ctx, cmd: ImportCmd) -> Result<Exit> {
     match cmd {
         ImportCmd::Supabase { vercel, vercel_team, start } => {
             let target = vercel.map(|project| (project, vercel_team));
-            begin(ctx, true, target, &start)
+            begin(ctx, Some(DbSource::Supabase), target, &start)
+        }
+        ImportCmd::Biome { app, ledger, vercel, vercel_team, start } => {
+            check_app(&app)?;
+            if let Some(ledger) = &ledger {
+                check_ledger(ledger)?;
+            }
+            let target = vercel.map(|project| (project, vercel_team));
+            begin(ctx, Some(DbSource::Biome { app, ledger }), target, &start)
         }
         ImportCmd::Vercel { vercel_project, team, supabase, start } => {
-            begin(ctx, supabase, Some((vercel_project, team)), &start)
+            begin(ctx, supabase.then_some(DbSource::Supabase), Some((vercel_project, team)), &start)
         }
         ImportCmd::Status { id, wait } => {
             let session = ctx.session()?;
@@ -109,7 +118,40 @@ fn find(ctx: &Ctx, session: &super::Session, id: Option<&str>) -> Result<Json<Im
 
 // ---------------------------------------------------------------- starting
 
-fn begin(ctx: &Ctx, supabase: bool, vercel: Option<(String, Option<String>)>, start: &ImportStartArgs) -> Result<Exit> {
+/// The one database source of an import.
+enum DbSource {
+    Supabase,
+    Biome { app: String, ledger: Option<String> },
+}
+
+/// `^[A-Z][A-Z0-9]{1,7}$` (the contract).
+fn check_app(app: &str) -> Result<()> {
+    let mut chars = app.chars();
+    let ok = (2..=8).contains(&app.len())
+        && chars.next().is_some_and(|c| c.is_ascii_uppercase())
+        && chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit());
+    if ok {
+        Ok(())
+    } else {
+        Err(Error::usage(format!("--app {app:?}: 2-8 capitals and digits, starting with a capital")))
+    }
+}
+
+/// `^[a-z][a-z0-9_]{0,29}$` (the contract).
+fn check_ledger(ledger: &str) -> Result<()> {
+    let mut chars = ledger.chars();
+    let ok = (1..=30).contains(&ledger.len())
+        && chars.next().is_some_and(|c| c.is_ascii_lowercase())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+    if ok { Ok(()) } else { Err(Error::usage(format!("--ledger {ledger:?}: lowercase letters, digits and _"))) }
+}
+
+fn begin(
+    ctx: &Ctx,
+    db: Option<DbSource>,
+    vercel: Option<(String, Option<String>)>,
+    start: &ImportStartArgs,
+) -> Result<Exit> {
     // Everything local is checked, and every secret read, before a request.
     if let Some((project, team)) = &vercel {
         check_name("Vercel project", project)?;
@@ -117,19 +159,26 @@ fn begin(ctx: &Ctx, supabase: bool, vercel: Option<(String, Option<String>)>, st
             check_name("Vercel team id", team)?;
         }
     }
-    let ca_certificate = match (&start.ca_file, supabase) {
-        (Some(_), false) => return Err(Error::usage("--ca-file is for a Supabase import")),
+    let ca_certificate = match (&start.ca_file, db.is_some()) {
+        (Some(_), false) => return Err(Error::usage("--ca-file is for a Supabase or Biome import")),
         (Some(path), true) => Some(read_ca(path)?),
         (None, _) => None,
     };
     let mut stdin_free = true;
-    let supabase = if supabase {
-        let url = read_secret(SUPABASE_URL_ENV, "Supabase connection string", &mut stdin_free)?;
-        check_database_url(url.expose())?;
-        Some(SupabaseSource { database_url: url, ca_certificate })
-    } else {
-        None
-    };
+    let (mut supabase, mut biome) = (None, None);
+    match db {
+        Some(DbSource::Supabase) => {
+            let url = read_secret(SUPABASE_URL_ENV, "Supabase connection string", &mut stdin_free)?;
+            check_database_url(url.expose())?;
+            supabase = Some(SupabaseSource { database_url: url, ca_certificate });
+        }
+        Some(DbSource::Biome { app, ledger }) => {
+            let url = read_secret(BIOME_URL_ENV, "Biome database connection string", &mut stdin_free)?;
+            check_database_url(url.expose())?;
+            biome = Some(BiomeSource { database_url: url, ca_certificate, app, ledger });
+        }
+        None => {}
+    }
     let vercel = match vercel {
         Some((project, team_id)) => {
             let token = read_secret(VERCEL_TOKEN_ENV, "Vercel token", &mut stdin_free)?;
@@ -138,7 +187,7 @@ fn begin(ctx: &Ctx, supabase: bool, vercel: Option<(String, Option<String>)>, st
         }
         None => None,
     };
-    let request = ImportRequest { supabase, vercel, request_cutover: start.request_cutover };
+    let request = ImportRequest { biome, supabase, vercel, request_cutover: start.request_cutover };
 
     let session = ctx.session()?;
     let project = session.resolver().project(ctx.global.project.as_deref(), ctx.global.workspace.as_deref())?;

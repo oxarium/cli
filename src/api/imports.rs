@@ -1,4 +1,4 @@
-//! Imports from Supabase and Vercel (iteration 8, `contract/migration.md`):
+//! Imports from Biome, Supabase and Vercel (iteration 8, `contract/migration.md`):
 //! start one into a preview, follow it, ask for the cutover, cancel it.
 //!
 //! The request carries the source secrets (the Supabase connection string,
@@ -17,6 +17,8 @@ use crate::error::{Error, Result};
 /// `POST /v1/projects/{id}/imports`.
 #[derive(Debug, Default)]
 pub struct ImportRequest {
+    /// MG-01: Biome's database; never together with `supabase`.
+    pub biome: Option<BiomeSource>,
     pub supabase: Option<SupabaseSource>,
     pub vercel: Option<VercelSource>,
     /// Agent mode (MG-04): ask for the cutover approval when the verification passes.
@@ -31,6 +33,16 @@ pub struct SupabaseSource {
 }
 
 #[derive(Debug)]
+pub struct BiomeSource {
+    pub database_url: Secret,
+    pub ca_certificate: Option<String>,
+    /// The Aplikasi's reference prefix (`gateway_clients.ref_prefix`).
+    pub app: String,
+    /// The workspace ledger that receives the balances (the API's default: `saldo`).
+    pub ledger: Option<String>,
+}
+
+#[derive(Debug)]
 pub struct VercelSource {
     pub token: Secret,
     pub project: String,
@@ -41,6 +53,16 @@ impl ImportRequest {
     /// The JSON body; the only place the secrets appear in plain text.
     fn body(&self) -> Value {
         let mut body = Map::new();
+        if let Some(b) = &self.biome {
+            let mut biome = json!({ "database_url": b.database_url.expose(), "app": b.app });
+            if let Some(ca) = &b.ca_certificate {
+                biome["ca_certificate"] = json!(ca);
+            }
+            if let Some(ledger) = &b.ledger {
+                biome["ledger"] = json!(ledger);
+            }
+            body.insert("biome".to_owned(), biome);
+        }
         if let Some(s) = &self.supabase {
             let mut supabase = json!({ "database_url": s.database_url.expose() });
             if let Some(ca) = &s.ca_certificate {
@@ -169,6 +191,7 @@ mod tests {
     #[test]
     fn debug_never_shows_the_secrets() {
         let request = ImportRequest {
+            biome: None,
             supabase: Some(SupabaseSource {
                 database_url: Secret::new("postgresql://u:pw-SECRET@db.example.co/postgres".into()),
                 ca_certificate: None,

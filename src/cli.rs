@@ -148,7 +148,7 @@ pub enum Command {
     /// Platform migrations of the environment's database, outside a deployment
     #[command(subcommand, visible_alias = "migration")]
     Migrations(MigrationsCmd),
-    /// Import from Supabase and Vercel into a preview, then cut over on approval
+    /// Import from Biome, Supabase or Vercel into a preview, then cut over on approval
     #[command(subcommand, visible_alias = "imports")]
     Import(ImportCmd),
     /// Start a project from a template (writes files, calls no API)
@@ -538,12 +538,30 @@ pub enum MigrationsCmd {
 }
 
 const IMPORT_SECRETS: &str = "\
-Secrets are never taken as arguments. The Supabase connection string comes from
-OXA_SUPABASE_DATABASE_URL, a hidden prompt, or stdin; the Vercel token from
+Secrets are never taken as arguments. The Supabase (or Biome) connection string comes from
+OXA_SUPABASE_DATABASE_URL (OXA_BIOME_DATABASE_URL), a hidden prompt, or stdin; the Vercel token from
 OXA_VERCEL_TOKEN, a hidden prompt, or stdin (only one of them can be piped).";
 
 #[derive(Debug, Subcommand)]
 pub enum ImportCmd {
+    /// Import a Biome Aplikasi (users, balances, plans, history) into a new preview environment
+    #[command(after_help = IMPORT_SECRETS)]
+    Biome {
+        /// The Aplikasi's reference prefix (gateway_clients.ref_prefix), e.g. SHOP
+        #[arg(long, value_name = "PREFIX")]
+        app: String,
+        /// The workspace ledger that receives the balances [default: saldo]
+        #[arg(long, value_name = "NAME")]
+        ledger: Option<String>,
+        /// Also import this Vercel project (id or name) in the same import
+        #[arg(long, value_name = "PROJECT")]
+        vercel: Option<String>,
+        /// Vercel team id, with --vercel
+        #[arg(long, value_name = "TEAM_ID", requires = "vercel")]
+        vercel_team: Option<String>,
+        #[command(flatten)]
+        start: ImportStartArgs,
+    },
     /// Import a Supabase database and its users into a new preview environment
     #[command(after_help = IMPORT_SECRETS)]
     Supabase {

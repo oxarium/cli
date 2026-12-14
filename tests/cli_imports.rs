@@ -310,3 +310,22 @@ fn mcp_migration_tools_hold_the_cutover_and_never_return_secrets() {
     assert_eq!(reqs[0].header("x-change-reason"), Some("agent import"));
     assert!(reqs[2].line.starts_with(&format!("POST /v1/imports/{IMPORT}/cutover ")));
 }
+
+#[test]
+fn biome_import_sends_the_app_and_ledger_and_reads_the_url_from_the_environment() {
+    let mock = Mock::start(vec![created(import("queued", json!({"sources": ["biome"]})))]);
+    let sb = mock.sandbox().with("OXA_BIOME_DATABASE_URL", DB_URL);
+    let out =
+        sb.run(&["--project", PROJECT, "import", "biome", "--app", "SHOP", "--ledger", "credits", "--no-wait"], "");
+    out.expect(0);
+    let reqs = mock.requests();
+    assert_eq!(
+        body(&reqs[0]),
+        json!({"biome": {"database_url": DB_URL, "app": "SHOP", "ledger": "credits"}, "request_cutover": false})
+    );
+    no_secrets(&out.all_output());
+    // Checked before any request.
+    let bad = sb.run(&["--project", PROJECT, "import", "biome", "--app", "shop"], "");
+    bad.expect(2);
+    assert_eq!(mock.requests().len(), 1);
+}

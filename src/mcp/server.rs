@@ -40,7 +40,7 @@ A deployment that needs approval is built and planned first: deploy_create and d
 to the user; it is released when a human approves it, so never create it again. Images are deployed by \
 digest (image@sha256:...), never by tag. A rollback never undoes a migration. Call db_migration_plan before \
 db_migration_apply; a destructive plan needs allow_destructive after the user agreed. \
-migration_import builds a preview from Supabase and/or Vercel and, by default, asks for the cutover approval \
+migration_import builds a preview from Supabase or Biome and/or Vercel and, by default, asks for the cutover approval \
 when the verification passes; production and DNS change only after a human approves migration_cutover's \
 request. Never report a cutover as done while its status is \"held_for_approval\". \
 ledger_adjust repeated with the same arguments applies once; amounts are whole numbers of the smallest unit. \
@@ -349,7 +349,7 @@ impl Server {
 
     #[tool(
         name = "migration_import",
-        description = "Import Supabase and/or Vercel into a new preview, verify it, ask for the cutover approval.",
+        description = "Import Supabase or Biome and/or Vercel into a new preview, verify it, ask for the cutover approval.",
         annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = false, open_world_hint = true)
     )]
     async fn migration_import(&self, Parameters(args): Parameters<ImportArgs>) -> CallToolResult {

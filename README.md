@@ -110,7 +110,7 @@ oxa analytics [--range 24h|7d|30d|90d] [--workspace-wide]
 oxa db ...                                            # managed Postgres, see "Databases" below
 oxa deploy | deployments | promote | rollback | services | cron | logs | domains | migrations | init
                                                       # see "Deploy" below
-oxa import supabase | vercel | status | cutover | cancel   # see "Imports" below
+oxa import supabase | biome | vercel | status | cutover | cancel   # see "Imports" below
 ```
 
 Values are never echoed, logged or printed; `vars set` reads stdin with one trailing newline
@@ -322,6 +322,7 @@ the cutover, which the API always holds for a workspace owner's or admin's appro
 ```sh
 oxa import supabase [--ca-file supabase-ca.crt] [--vercel PROJECT [--vercel-team ID]]
 oxa import vercel PROJECT [--team ID] [--supabase] [--ca-file F]
+oxa import biome --app PREFIX [--ledger saldo] [--vercel PROJECT]   # OXA_BIOME_DATABASE_URL
     [--request-cutover]                # agent mode: ask for the cutover when the verification passes
     [--wait | --no-wait] [--timeout 30m] [--interval 3s]
 oxa import status [ID] [--wait]        # default: the project's newest import

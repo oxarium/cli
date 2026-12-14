@@ -4,7 +4,7 @@
 //! The cutover is always held for a human: the tools answer
 //! `held_for_approval` and never report it as done. The source secrets come
 //! from the tool arguments or from `OXA_SUPABASE_DATABASE_URL` /
-//! `OXA_VERCEL_TOKEN` in the server's environment (so they need not pass
+//! `OXA_BIOME_DATABASE_URL` / `OXA_VERCEL_TOKEN` in the server's environment (so they need not pass
 //! through the agent); no result ever contains them.
 
 use std::time::{Duration, Instant};
@@ -14,11 +14,11 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::tools::Backend;
-use crate::api::imports::{Import, ImportRequest, SupabaseSource, VercelSource};
+use crate::api::imports::{BiomeSource, Import, ImportRequest, SupabaseSource, VercelSource};
 use crate::api::models::Approval;
 use crate::api::{Client, Json, Secret};
 use crate::brand;
-use crate::commands::imports::{Next, SUPABASE_URL_ENV, VERCEL_TOKEN_ENV, next_step, report_lines};
+use crate::commands::imports::{BIOME_URL_ENV, Next, SUPABASE_URL_ENV, VERCEL_TOKEN_ENV, next_step, report_lines};
 use crate::error::{Error, Result};
 
 /// Longest wait a tool call accepts; agents call `migration_status` after that.
@@ -29,14 +29,25 @@ const POLL: Duration = Duration::from_secs(2);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Source {
+    Biome,
     Supabase,
     Vercel,
 }
 
 #[derive(Deserialize, JsonSchema)]
 pub struct ImportArgs {
-    /// What to import: "supabase" (database and users), "vercel" (variables, domains, settings), or both.
+    /// What to import: "supabase" (database and users) or "biome" (a Biome Aplikasi: users, balances,
+    /// plans, history), and/or "vercel" (variables, domains, settings). Not "biome" with "supabase".
     pub sources: Vec<Source>,
+    /// Biome database connection string (read-only role). Write-only, never returned. Leave out to use
+    /// OXA_BIOME_DATABASE_URL of the server's environment.
+    pub biome_database_url: Option<String>,
+    /// PEM of the CA that signed the Biome database's certificate.
+    pub biome_ca_certificate: Option<String>,
+    /// The Aplikasi's reference prefix (gateway_clients.ref_prefix), e.g. "SHOP"; needed with "biome".
+    pub biome_app: Option<String>,
+    /// The workspace ledger that receives the balances. Default "saldo".
+    pub biome_ledger: Option<String>,
     /// Supabase connection string (postgresql://user:password@host:5432/postgres?sslmode=require).
     /// Write-only, never returned. Leave out to use OXA_SUPABASE_DATABASE_URL of the server's environment.
     pub supabase_database_url: Option<String>,
@@ -65,6 +76,8 @@ impl std::fmt::Debug for ImportArgs {
         f.debug_struct("ImportArgs")
             .field("sources", &self.sources)
             .field("supabase_database_url", &redacted(&self.supabase_database_url))
+            .field("biome_database_url", &redacted(&self.biome_database_url))
+            .field("biome_app", &self.biome_app)
             .field("vercel_project", &self.vercel_project)
             .field("vercel_team_id", &self.vercel_team_id)
             .field("vercel_token", &redacted(&self.vercel_token))
@@ -186,8 +199,29 @@ impl Backend {
     pub fn migration_import(&self, args: &ImportArgs) -> Result<Value> {
         let wants = |s: Source| args.sources.contains(&s);
         if args.sources.is_empty() {
-            return Err(Error::invalid("sources needs \"supabase\", \"vercel\" or both"));
+            return Err(Error::invalid("sources needs \"supabase\" or \"biome\", and/or \"vercel\""));
         }
+        if wants(Source::Biome) && wants(Source::Supabase) {
+            return Err(Error::invalid("\"biome\" and \"supabase\" cannot be imported together"));
+        }
+        let biome = if wants(Source::Biome) {
+            let app = args
+                .biome_app
+                .clone()
+                .ok_or_else(|| Error::invalid("biome_app is needed with \"biome\" in sources"))?;
+            let url = secret(args.biome_database_url.as_ref(), BIOME_URL_ENV, "Biome connection string")?;
+            Some(BiomeSource {
+                database_url: url,
+                ca_certificate: args.biome_ca_certificate.clone(),
+                app,
+                ledger: args.biome_ledger.clone(),
+            })
+        } else {
+            if args.biome_database_url.is_some() || args.biome_app.is_some() || args.biome_ledger.is_some() {
+                return Err(Error::invalid("biome_* arguments need \"biome\" in sources"));
+            }
+            None
+        };
         let supabase = if wants(Source::Supabase) {
             let url = secret(args.supabase_database_url.as_ref(), SUPABASE_URL_ENV, "Supabase connection string")?;
             Some(SupabaseSource { database_url: url, ca_certificate: args.supabase_ca_certificate.clone() })
@@ -210,7 +244,7 @@ impl Backend {
             }
             None
         };
-        let request = ImportRequest { supabase, vercel, request_cutover: args.request_cutover.unwrap_or(true) };
+        let request = ImportRequest { biome, supabase, vercel, request_cutover: args.request_cutover.unwrap_or(true) };
         let project = self.project(args.project.as_deref())?;
         let client = self.client()?;
         let created = client.create_import(&project.id, &request, args.reason.as_deref())?;
