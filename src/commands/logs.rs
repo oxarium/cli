@@ -1,4 +1,6 @@
 //! `logs`: the newest runtime log lines of an environment, or a live tail.
+//! With `--json`, one object per line (insights.md "Agent documents"): `at`,
+//! `stream`, `level`, `message`, and `fields` when the app logs JSON.
 
 use std::time::Duration;
 
@@ -53,17 +55,14 @@ pub fn run(ctx: &Ctx, args: LogsArgs) -> Result<Exit> {
     };
     let recent = fetch(client, &env.id, query, args.limit)?;
     let with_service = service_id.is_none();
-    if ctx.out.is_json() && !args.follow {
-        ctx.out.json_value(&json!({ "data": recent.raw, "complete": recent.complete }));
-        return Ok(Exit::Ok);
-    }
     for (line, raw) in recent.lines.iter().zip(&recent.raw) {
         print(ctx, line, raw, with_service);
     }
+    if !recent.complete {
+        // On stderr, so a `--json` consumer still reads only log objects.
+        ctx.out.warn("the scan stopped before the whole time range was read; narrow it with --since / --until");
+    }
     if !args.follow {
-        if !recent.complete && !ctx.out.is_json() {
-            ctx.out.note("The scan stopped before the whole time range was read; narrow it with --since / --until.");
-        }
         return Ok(Exit::Ok);
     }
     let last_ts = recent.lines.last().map(|l| l.ts.clone()).unwrap_or_default();
@@ -109,9 +108,56 @@ fn fetch(client: &Client, env_id: &str, mut query: LogQuery, limit: u32) -> Resu
 fn print(ctx: &Ctx, line: &LogLine, raw: &Value, with_service: bool) {
     if ctx.out.is_json() {
         // One object per line, so a consumer can read a tail as it grows.
-        ctx.out.raw(&format!("{raw}\n"));
+        ctx.out.raw(&format!("{}\n", structured(raw)));
     } else {
         ctx.out.line(&log_line(line, with_service));
+    }
+}
+
+/// An API log line as `{at, stream, level, message, fields?, service, deployment_id, instance_id}`.
+/// A line that is a JSON object gives its level, message and the rest as
+/// `fields`; any other line is the message, with `level` null.
+fn structured(raw: &Value) -> Value {
+    let text = raw.get("line").and_then(Value::as_str).unwrap_or_default();
+    let mut out = json!({
+        "at": raw.get("ts").cloned().unwrap_or(Value::Null),
+        "stream": raw.get("stream").cloned().unwrap_or(Value::Null),
+        "level": Value::Null,
+        "message": text,
+        "service": raw.get("service_name").cloned().unwrap_or(Value::Null),
+        "deployment_id": raw.get("deployment_id").cloned().unwrap_or(Value::Null),
+        "instance_id": raw.get("instance_id").cloned().unwrap_or(Value::Null),
+    });
+    let Ok(Value::Object(mut fields)) = serde_json::from_str::<Value>(text) else { return out };
+    let level = ["level", "lvl", "severity"].iter().find_map(|k| fields.remove(*k)).and_then(level_name);
+    let message = ["msg", "message"].iter().find_map(|k| fields.remove(*k));
+    out["level"] = level.map_or(Value::Null, Value::from);
+    if let Some(message) = message {
+        out["message"] = match message {
+            Value::String(s) => Value::String(s),
+            other => Value::String(other.to_string()),
+        };
+    }
+    out["fields"] = Value::Object(fields);
+    out
+}
+
+/// `info`, `WARN`, or pino's numbers (10 trace … 60 fatal), as a lowercase name.
+fn level_name(value: Value) -> Option<String> {
+    match value {
+        Value::String(s) if !s.is_empty() => Some(s.to_lowercase()),
+        Value::Number(n) => Some(
+            match n.as_u64()? {
+                ..=10 => "trace",
+                11..=20 => "debug",
+                21..=30 => "info",
+                31..=40 => "warn",
+                41..=50 => "error",
+                _ => "fatal",
+            }
+            .to_owned(),
+        ),
+        _ => None,
     }
 }
 
@@ -205,5 +251,24 @@ mod tests {
         assert!(!filter(None, Some("stdout"), None).matches(&line));
         assert!(filter(None, None, Some("BOOM")).matches(&line), "like `q`, the text ignores case");
         assert!(!filter(None, None, Some("bang")).matches(&line));
+    }
+
+    #[test]
+    fn json_lines_have_level_message_and_fields() {
+        let api = |line: &str, stream: &str| json!({"ts": "2026-12-12T09:00:01Z", "stream": stream, "service_name": "web", "line": line});
+        let plain = structured(&api("listening on 8080", "stdout"));
+        assert_eq!(plain["at"], "2026-12-12T09:00:01Z");
+        assert_eq!((&plain["level"], &plain["message"]), (&Value::Null, &json!("listening on 8080")));
+        assert!(plain.get("fields").is_none());
+        let pino = structured(&api(r#"{"level":50,"time":1,"msg":"boom","order":7}"#, "stderr"));
+        assert_eq!(
+            (&pino["level"], &pino["message"], &pino["stream"]),
+            (&json!("error"), &json!("boom"), &json!("stderr"))
+        );
+        assert_eq!(pino["fields"], json!({"time": 1, "order": 7}));
+        let other = structured(&api(r#"{"severity":"WARNING","message":"slow","ms":900}"#, "stdout"));
+        assert_eq!((&other["level"], &other["message"]), (&json!("warning"), &json!("slow")));
+        assert_eq!(other["fields"], json!({"ms": 900}));
+        assert_eq!(structured(&api("[1,2]", "stdout"))["message"], "[1,2]", "only objects are structured");
     }
 }

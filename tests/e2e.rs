@@ -805,7 +805,10 @@ fn cli_deploy_by_image_second_deploy_and_rollback() {
     let logs =
         oxa(&sb, &[&["--json", "logs", "--service", "web", "--since", "30m", "-n", "20"][..], &target].concat(), "");
     logs.expect(0);
-    assert!(logs.json()["data"].is_array());
+    for line in logs.stdout.lines() {
+        let object: serde_json::Value = serde_json::from_str(line).unwrap();
+        assert!(object["at"].is_string() && object.get("message").is_some(), "{line}");
+    }
     assert_no_leaks(boot, &[&compute.token]);
 }
 
