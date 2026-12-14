@@ -248,7 +248,12 @@ impl Client {
     ) -> Result<Change<QueryOutput>> {
         request.validate()?;
         let statement = Duration::from_millis(u64::from(request.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS)));
-        let options = RequestOptions { reason, approval_id, timeout: Some(statement + QUERY_HTTP_MARGIN) };
+        let options = RequestOptions {
+            reason,
+            approval_id,
+            timeout: Some(statement + QUERY_HTTP_MARGIN),
+            ..RequestOptions::default()
+        };
         Ok(match self.change_with(Method::Post, &db_path(database_id, "/query")?, Some(&request.body()), &options)? {
             Change::Applied(Response { body, bytes, .. }) => {
                 let raw = body.ok_or_else(|| Error::invalid_response("empty response body"))?;

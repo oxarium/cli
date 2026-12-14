@@ -108,6 +108,8 @@ pub struct RequestOptions<'a> {
     pub approval_id: Option<&'a str>,
     /// Replaces the 30 s request timeout (long-running SQL statements).
     pub timeout: Option<Duration>,
+    /// `Idempotency-Key`: the same key and body apply once (ledger moves).
+    pub idempotency_key: Option<&'a str>,
 }
 
 #[derive(Clone)]
@@ -192,7 +194,15 @@ impl Client {
             Some(id) => return Err(Error::usage(format!("invalid approval id {id:?}: expected a UUID"))),
             None => None,
         };
-        let extra = Extra { reason: reason.as_ref(), approval: approval.as_ref(), timeout: options.timeout };
+        let idempotency = options.idempotency_key.map(HeaderValue::from_str).transpose().map_err(|_| {
+            Error::usage("the idempotency key contains characters that are not allowed in an HTTP header")
+        })?;
+        let extra = Extra {
+            reason: reason.as_ref(),
+            approval: approval.as_ref(),
+            idempotency: idempotency.as_ref(),
+            timeout: options.timeout,
+        };
         let mut attempt = 0;
         loop {
             let outcome = self.send_once(method, &url, body.as_deref(), &extra);
@@ -230,6 +240,9 @@ impl Client {
         }
         if let Some(approval) = extra.approval {
             builder = builder.header("x-approval-id", approval.clone());
+        }
+        if let Some(key) = extra.idempotency {
+            builder = builder.header("idempotency-key", key.clone());
         }
         let response = match body {
             Some(bytes) => {
@@ -364,6 +377,7 @@ impl Client {
 struct Extra<'a> {
     reason: Option<&'a HeaderValue>,
     approval: Option<&'a HeaderValue>,
+    idempotency: Option<&'a HeaderValue>,
     timeout: Option<Duration>,
 }
 
