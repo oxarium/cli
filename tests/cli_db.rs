@@ -679,7 +679,7 @@ fn mcp_database_tools() {
     let tools = client.request("tools/list", json!({}));
     let names: Vec<&str> =
         tools["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
-    assert_eq!(names.len(), 32, "{names:?}");
+    assert_eq!(names.len(), 41, "{names:?}");
 
     let list = client.call("db_list", json!({"project": PROJECT}));
     assert_eq!(structured(&list)["data"][0]["ref"], DB_REF);
