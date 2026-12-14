@@ -35,6 +35,10 @@ pub fn run(ctx: &Ctx, args: &InitArgs) -> Result<Exit> {
             "Next: `{bin} link` in that directory, then `{bin} deploy` (or `{bin} deploy --build local`).",
             bin = brand::BIN_NAME
         ));
+        ctx.out.note(
+            "Sign-in and checkout work once sign-in is on for the project and it sells a product \
+             `pro_monthly` that grants `pro` (dashboard: Auth, Billing).",
+        );
     }
     Ok(Exit::Ok)
 }

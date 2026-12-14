@@ -7,8 +7,13 @@
   </head>
   <body>
     <main id="app">
-      <h1>Vite + Hono on Oxarium</h1>
-      <p id="api">Loading…</p>
+      <h1 id="title">Vite + Hono on Oxarium</h1>
+      <p id="off" hidden>Sign-in is off for this project.</p>
+      <button id="sign-in" hidden>Sign in</button>
+      <button id="upgrade" hidden>Upgrade to Pro</button>
+      <button id="pro" hidden>Use a Pro feature</button>
+      <p id="message" role="status"></p>
+      <button id="sign-out" hidden>Sign out</button>
     </main>
     <script type="module" src="/src/main.js"></script>
   </body>

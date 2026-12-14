@@ -23,32 +23,46 @@ macro_rules! template_files {
 pub const TEMPLATES: [Template; 2] = [
     Template {
         name: "nextjs",
-        about: "Next.js full-stack app (standalone output): one web service",
+        about: "Next.js app with sign-in and checkout: one web service",
         files: template_files!("nextjs":
             ".dockerignore",
             ".gitignore",
             "Dockerfile",
             "app/api/health/route.js",
-            "app/api/hello/route.js",
+            "app/api/me/route.js",
+            "app/api/pro/route.js",
+            "app/auth/callback/route.js",
+            "app/auth/login/route.js",
+            "app/auth/logout/route.js",
+            "app/billing/checkout/route.js",
+            "app/home.js",
             "app/layout.js",
             "app/page.js",
+            "jsconfig.json",
+            "lib/oxarium.js",
+            "lib/product.js",
             "next.config.mjs",
             "oxarium.toml",
             "package-lock.json",
             "package.json",
+            "proxy.js",
             "public/robots.txt",
+            "vendor/oxarium-sdk-client.js",
+            "vendor/oxarium-sdk.js",
         ),
     },
     Template {
         name: "vite-hono",
-        about: "Vite front end and Hono API: a static web service and an api service",
+        about: "Vite front end and Hono API with sign-in and checkout: a web and an api service",
         files: template_files!("vite-hono":
             ".gitignore",
             "api/.dockerignore",
             "api/Dockerfile",
             "api/package-lock.json",
             "api/package.json",
+            "api/src/app.js",
             "api/src/index.js",
+            "api/vendor/oxarium-sdk.js",
             "oxarium.toml",
             "web/.dockerignore",
             "web/Dockerfile",
@@ -58,6 +72,7 @@ pub const TEMPLATES: [Template; 2] = [
             "web/public/healthz",
             "web/src/main.js",
             "web/src/style.css",
+            "web/vendor/oxarium-sdk-client.js",
             "web/vite.config.js",
         ),
     },
@@ -156,6 +171,27 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// `scripts/vendor-sdk.mjs` writes the SDK into every template from one SDK commit.
+    #[test]
+    fn templates_carry_one_bundled_sdk() {
+        let file = |template: &str, path: &str| {
+            find(template).unwrap().files.iter().find(|f| f.0 == path).map(|f| f.1).unwrap()
+        };
+        let server = file("nextjs", "vendor/oxarium-sdk.js");
+        let client = file("nextjs", "vendor/oxarium-sdk-client.js");
+        assert_eq!(server, file("vite-hono", "api/vendor/oxarium-sdk.js"));
+        assert_eq!(client, file("vite-hono", "web/vendor/oxarium-sdk-client.js"));
+        let stamp = |text: &str| text.lines().next().unwrap().split(", ").next().unwrap().to_owned();
+        assert!(stamp(server).starts_with("// @oxarium/sdk "), "{}", stamp(server));
+        assert_eq!(stamp(server), stamp(client));
+        for name in ["oxarium(", "isOxariumError"] {
+            assert!(server.contains(name), "{name}");
+        }
+        for name in ["function login", "function logout", "function checkout"] {
+            assert!(client.contains(name), "{name}");
         }
     }
 

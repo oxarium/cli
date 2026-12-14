@@ -1,7 +1,4 @@
-export const metadata = {
-  title: 'Next.js on Oxarium',
-  description: 'A full-stack Next.js app deployed with oxa deploy',
-};
+export const metadata = { title: 'Next.js on Oxarium' };
 
 export default function RootLayout({ children }) {
   return (
