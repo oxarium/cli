@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::File;
 use std::io::Read;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
@@ -121,6 +122,29 @@ pub struct Client {
     token: Secret,
     /// `Bearer <token>`, marked sensitive.
     authorization: HeaderValue,
+    /// `X-Agent-Name` / `X-Agent-Prompt` (AG-05), sent on writes only.
+    note: Arc<AgentNote>,
+}
+
+/// Who the agent is and what asked for the change. The name comes from
+/// `OXA_AGENT_NAME`, else the MCP client's own name once it is known; the
+/// prompt only from `OXA_AGENT_PROMPT`, never guessed.
+#[derive(Debug, Default)]
+struct AgentNote {
+    name: OnceLock<HeaderValue>,
+    prompt: Option<HeaderValue>,
+}
+
+/// Limits of the contract (characters; ASCII-safe header values).
+const AGENT_NAME_MAX: usize = 100;
+const AGENT_PROMPT_MAX: usize = 2000;
+
+/// A note's header value: control characters dropped, trimmed, cut to `max`
+/// characters; `None` when empty or not sendable.
+fn note_value(text: &str, max: usize) -> Option<HeaderValue> {
+    let cleaned: String = text.chars().filter(|c| !c.is_control()).collect();
+    let cut: String = cleaned.trim().chars().take(max).collect();
+    if cut.is_empty() { None } else { HeaderValue::from_bytes(cut.as_bytes()).ok() }
 }
 
 impl fmt::Debug for Client {
@@ -147,7 +171,22 @@ impl Client {
             .timeout_global(Some(REQUEST_TIMEOUT))
             .tls_config(tls)
             .build();
-        Ok(Self { agent: config.into(), base, token, authorization })
+        let note = AgentNote {
+            name: OnceLock::new(),
+            prompt: brand::env_value("AGENT_PROMPT").and_then(|p| note_value(&p, AGENT_PROMPT_MAX)),
+        };
+        if let Some(name) = brand::env_value("AGENT_NAME").and_then(|n| note_value(&n, AGENT_NAME_MAX)) {
+            let _ = note.name.set(name);
+        }
+        Ok(Self { agent: config.into(), base, token, authorization, note: Arc::new(note) })
+    }
+
+    /// The agent's name when `OXA_AGENT_NAME` did not give one (the MCP
+    /// client's `clientInfo`). Shared by every clone of this client.
+    pub fn set_agent_name(&self, name: &str) {
+        if let Some(value) = note_value(name, AGENT_NAME_MAX) {
+            let _ = self.note.name.set(value);
+        }
     }
 
     /// The API base URL.
@@ -246,6 +285,14 @@ impl Client {
         }
         if let Some(key) = extra.idempotency {
             builder = builder.header("idempotency-key", key.clone());
+        }
+        if !matches!(method, Method::Get) {
+            if let Some(name) = self.note.name.get() {
+                builder = builder.header("x-agent-name", name.clone());
+            }
+            if let Some(prompt) = &self.note.prompt {
+                builder = builder.header("x-agent-prompt", prompt.clone());
+            }
         }
         let response = match body {
             Some(bytes) => {
@@ -551,6 +598,9 @@ mod tests {
             body: body.as_bytes().to_vec(),
         };
         assert!(into_response(raw(204, ""), false).is_ok_and(|r| r.body.is_none()));
+        assert_eq!(note_value("  claude\tcode ", 100).unwrap(), "claudecode");
+        assert_eq!(note_value(&"é".repeat(150), 100).unwrap().as_bytes().len(), 200, "cut by characters");
+        assert!(note_value(" \n ", 100).is_none());
         assert!(into_response(raw(200, "{\"a\":1}"), false).is_ok_and(|r| r.body.is_some()));
         assert!(into_response(raw(200, "<html>"), false).is_err_and(|e| e.code() == "invalid_response"));
         assert!(into_response(raw(200, "# guide"), true).is_ok_and(|r| r.body.is_none() && r.bytes == b"# guide"));

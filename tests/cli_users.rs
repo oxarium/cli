@@ -139,6 +139,18 @@ fn users_ban_needs_a_reason_and_a_held_ban_exits_10() {
 }
 
 #[test]
+fn the_agent_and_its_prompt_go_with_writes_only() {
+    let mock = Mock::start(vec![ok(user(USER, "ana@example.com")), held("user.ban", "ban ana@example.com")]);
+    let sb = mock.sandbox().with("OXA_AGENT_NAME", "claude-code/2.1").with("OXA_AGENT_PROMPT", "ban the spammer\u{7}");
+    sb.run(&["users", "show", USER, "--workspace", WS], "").expect(0);
+    sb.run(&["users", "ban", USER, "--workspace", WS, "--reason", "spam"], "").expect(10);
+    let reqs = mock.requests();
+    assert_eq!((reqs[0].header("x-agent-name"), reqs[0].header("x-agent-prompt")), (None, None), "not on a read");
+    assert_eq!(reqs[1].header("x-agent-name"), Some("claude-code/2.1"));
+    assert_eq!(reqs[1].header("x-agent-prompt"), Some("ban the spammer"), "control characters dropped");
+}
+
+#[test]
 fn users_set_parses_values_and_sends_the_project_only_when_asked() {
     let detail = user(USER, "ana@example.com");
     let mock = Mock::start(vec![ok(detail.clone()), ok(detail)]);

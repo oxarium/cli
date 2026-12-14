@@ -45,6 +45,8 @@ Agents and CI should use environment variables instead of the file:
 | `OXA_API_URL` | API base URL, e.g. `https://oxarium.example.com` |
 | `NO_COLOR` | Disable colors (colors are only used on a terminal anyway) |
 | `OXA_ALLOW_INSECURE_HTTP=1` | Allow `http://` to a non-loopback host (never do this in production) |
+| `OXA_AGENT_NAME` | Sent as `X-Agent-Name` on writes (audit `metadata.agent`); `oxa mcp` uses the MCP client's name when unset |
+| `OXA_AGENT_PROMPT` | The instruction that triggered the change, sent as `X-Agent-Prompt` on writes (audit `metadata.prompt`); never secrets |
 
 A stored token is only ever sent to the API URL it was stored for.
 

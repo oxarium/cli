@@ -468,6 +468,14 @@ impl ServerHandler for Server {
             .with_server_info(Implementation::new(brand::MCP_SERVER_NAME, env!("CARGO_PKG_VERSION")))
             .with_instructions(INSTRUCTIONS)
     }
+
+    /// The MCP client's name and version become `X-Agent-Name` (AG-05),
+    /// unless `OXA_AGENT_NAME` already gave one.
+    async fn on_initialized(&self, context: rmcp::service::NotificationContext<rmcp::RoleServer>) {
+        if let (Some(info), Ok(client)) = (context.peer.peer_info(), self.backend.client()) {
+            client.set_agent_name(&format!("{}/{}", info.client_info.name, info.client_info.version));
+        }
+    }
 }
 
 #[cfg(test)]
