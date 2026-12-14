@@ -82,6 +82,31 @@ oxa approvals list [--status pending|approved|rejected|expired] | get ID
 oxa approvals wait ID [--timeout 10m] [--interval 3s]   # exit 0 approved, 11 rejected, 12 expired
 oxa audit list [--action PREFIX] [--actor-type account|token|system] [--project P] [--limit N | --all]
 oxa members list                                      # tokens need the members:read scope
+oxa users list [--workspace-wide] [--search S] [--status active|banned] [--attribute NAME --value V] [--limit N | --all]
+oxa users show USER                                   # USER: id or email
+oxa users ban USER --reason R | unban USER            # a token's request waits for approval (exit 10)
+oxa users sign-out USER | export USER [--out FILE]
+oxa users delete USER [--yes]                         # erases the person; human-only in the API
+oxa users set USER name=value... [--project-scope]    # JSON when it parses, else text; `name=` clears
+oxa attributes list [--workspace-wide]
+oxa attributes define NAME --type T [--workspace-wide] [--writable-by backend|user] [--in-session] [--default JSON] [--rules JSON]
+oxa attributes update NAME [--writable-by W] [--in-session | --not-in-session] [--default JSON] [--rules JSON]
+oxa attributes delete NAME [--workspace-wide] [--yes]
+oxa auth show | enable | disable                      # workspace sign-in (and the project's, when selected)
+oxa auth configure [--signup open|invite-only] [--enable-method M] [--disable-method M] [--google-client-id ID]
+                   [--google-client-secret] [--sender-from F --smtp-host H --smtp-port P] [--smtp-password]
+                   # secrets from OXA_GOOGLE_CLIENT_SECRET / OXA_SMTP_PASSWORD, a hidden prompt or stdin
+oxa auth project [--disable-method M] [--enable-method M] [--app-name N] [--accent #rrggbb]
+                 [--add-redirect-uri URI] [--remove-redirect-uri URI]
+oxa auth rotate-key --env NAME [--yes]                # prints the new secret key once
+oxa ledger list | balance USER [--ledger NAME] | balances LEDGER
+oxa ledger adjust LEDGER USER --credit N|--debit N --reason R [--reference REF] [--key KEY]
+                                                      # without --key a retry sends the same Idempotency-Key
+oxa billing connections [--workspace-wide]
+oxa billing connect PROVIDER test|live [--methods qris,card] [--workspace-wide]   # credentials from OXA_<PROVIDER>_<FIELD>
+oxa billing products list | create KEY --kind K --name N [...] | update KEY [...] [--archive]
+oxa billing payments [--status S] [--search TEXT] [--user USER] | redeliver PAYMENT [--all]
+oxa analytics [--range 24h|7d|30d|90d] [--workspace-wide]
 oxa db ...                                            # managed Postgres, see "Databases" below
 oxa deploy | deployments | promote | rollback | services | cron | logs | domains | migrations | init
                                                       # see "Deploy" below
