@@ -136,6 +136,9 @@ pub enum Command {
     Import(ImportCmd),
     /// Start a project from a template (writes files, calls no API)
     Init(InitArgs),
+    /// Write the project's agent guide into AGENTS.md, between its marker lines
+    #[command(name = "agents-md")]
+    AgentsMd(AgentsMdArgs),
     /// Run the MCP server on stdio (for Claude Code, Cursor, Codex)
     Mcp(McpArgs),
 }
@@ -602,6 +605,16 @@ pub struct ImportWaitArgs {
     /// Time between checks
     #[arg(long, value_name = "DURATION", value_parser = parse_duration, default_value = "3s")]
     pub interval: Duration,
+}
+
+#[derive(Debug, Args)]
+pub struct AgentsMdArgs {
+    /// The file to write; the text outside the marker lines is kept
+    #[arg(long, value_name = "PATH", default_value = "AGENTS.md")]
+    pub file: PathBuf,
+    /// Print the guide instead of writing the file
+    #[arg(long)]
+    pub stdout: bool,
 }
 
 #[derive(Debug, Args)]

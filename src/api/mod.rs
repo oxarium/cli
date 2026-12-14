@@ -133,6 +133,15 @@ impl Client {
         self.get(&format!("/v1/projects/{}", id_segment("project", project_id)?))
     }
 
+    /// `GET /v1/projects/{id}/agents.md`: the project's agent guide (markdown).
+    pub fn agents_md(&self, project_id: &str, environment_id: Option<&str>) -> Result<String> {
+        let query = query_string(&[("environment_id", environment_id)]);
+        let path = format!("/v1/projects/{}/agents.md{query}", id_segment("project", project_id)?);
+        let response =
+            self.send_with(Method::Get, &path, None, &RequestOptions { text: true, ..RequestOptions::default() })?;
+        String::from_utf8(response.bytes).map_err(|_| Error::usage("the API answered agents.md that is not UTF-8"))
+    }
+
     pub fn rename_project(&self, project_id: &str, name: &str, reason: Option<&str>) -> Result<Json<Project>> {
         let path = format!("/v1/projects/{}", id_segment("project", project_id)?);
         self.write(Method::Patch, &path, &json!({ "name": name }), reason)

@@ -1,6 +1,7 @@
 //! Command handlers: resolve the target, call the API client, hand the result
 //! to the output layer. No HTTP or formatting details live here.
 
+mod agents_md;
 mod approvals;
 mod audit;
 mod auth;
@@ -108,6 +109,7 @@ pub fn run(cli: Cli, out: Output) -> Result<Exit> {
         Command::Migrations(cmd) => migrations::run(&ctx, cmd),
         Command::Import(cmd) => imports::run(&ctx, cmd),
         Command::Init(args) => init::run(&ctx, &args),
+        Command::AgentsMd(args) => agents_md::run(&ctx, &args),
         Command::Mcp(args) => mcp::run(&ctx, &args),
     }
 }

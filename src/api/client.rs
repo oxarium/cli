@@ -110,6 +110,8 @@ pub struct RequestOptions<'a> {
     pub timeout: Option<Duration>,
     /// `Idempotency-Key`: the same key and body apply once (ledger moves).
     pub idempotency_key: Option<&'a str>,
+    /// A text answer (`agents.md`): accepted as is, not parsed as JSON. Errors still are.
+    pub text: bool,
 }
 
 #[derive(Clone)]
@@ -202,6 +204,7 @@ impl Client {
             approval: approval.as_ref(),
             idempotency: idempotency.as_ref(),
             timeout: options.timeout,
+            text: options.text,
         };
         let mut attempt = 0;
         loop {
@@ -218,7 +221,7 @@ impl Client {
                     continue;
                 }
             }
-            return outcome.map_err(|e| map_transport_error(&e, &url)).and_then(into_response);
+            return outcome.map_err(|e| map_transport_error(&e, &url)).and_then(|raw| into_response(raw, extra.text));
         }
     }
 
@@ -233,7 +236,7 @@ impl Client {
             .method(method.as_http())
             .uri(url)
             .header(http::header::AUTHORIZATION, self.authorization.clone())
-            .header(http::header::ACCEPT, "application/json");
+            .header(http::header::ACCEPT, if extra.text { "text/*, application/json" } else { "application/json" });
         if let Some(reason) = extra.reason {
             // Sent as UTF-8 bytes, as the contract allows; control characters were removed.
             builder = builder.header("x-change-reason", reason.clone());
@@ -303,7 +306,7 @@ impl Client {
             .body(())
             .map_err(|e| Error::config(format!("invalid request URL: {e}")))?;
         let raw = self.agent.run(request).and_then(RawResponse::read).map_err(|e| map_transport_error(&e, &url))?;
-        into_response(raw)
+        into_response(raw, false)
     }
 
     /// The API token, for `docker login --password-stdin` only.
@@ -379,6 +382,7 @@ struct Extra<'a> {
     approval: Option<&'a HeaderValue>,
     idempotency: Option<&'a HeaderValue>,
     timeout: Option<Duration>,
+    text: bool,
 }
 
 /// A response with its body read, before status handling.
@@ -400,8 +404,8 @@ impl RawResponse {
     }
 }
 
-fn into_response(raw: RawResponse) -> Result<Response> {
-    let body = if raw.body.iter().all(u8::is_ascii_whitespace) {
+fn into_response(raw: RawResponse, text: bool) -> Result<Response> {
+    let body = if raw.body.iter().all(u8::is_ascii_whitespace) || (text && (200..300).contains(&raw.status)) {
         None
     } else {
         match serde_json::from_slice::<Value>(&raw.body) {
@@ -546,18 +550,28 @@ mod tests {
             location: None,
             body: body.as_bytes().to_vec(),
         };
-        assert!(into_response(raw(204, "")).is_ok_and(|r| r.body.is_none()));
-        assert!(into_response(raw(200, "{\"a\":1}")).is_ok_and(|r| r.body.is_some()));
-        assert!(into_response(raw(200, "<html>")).is_err_and(|e| e.code() == "invalid_response"));
-        assert!(into_response(raw(302, "")).is_err_and(|e| e.code() == "invalid_response"));
-        let err = into_response(raw(429, "{\"code\":\"rate_limited\",\"title\":\"Too Many Requests\",\"status\":429}"));
+        assert!(into_response(raw(204, ""), false).is_ok_and(|r| r.body.is_none()));
+        assert!(into_response(raw(200, "{\"a\":1}"), false).is_ok_and(|r| r.body.is_some()));
+        assert!(into_response(raw(200, "<html>"), false).is_err_and(|e| e.code() == "invalid_response"));
+        assert!(into_response(raw(200, "# guide"), true).is_ok_and(|r| r.body.is_none() && r.bytes == b"# guide"));
+        assert!(
+            into_response(raw(404, "{\"code\":\"not_found\",\"status\":404}"), true)
+                .is_err_and(|e| e.code() == "not_found"),
+            "a text request's error is still a problem"
+        );
+        assert!(into_response(raw(302, ""), false).is_err_and(|e| e.code() == "invalid_response"));
+        let err = into_response(
+            raw(429, "{\"code\":\"rate_limited\",\"title\":\"Too Many Requests\",\"status\":429}"),
+            false,
+        );
         assert!(
             err.is_err_and(
                 |e| matches!(&e, Error::Api(api) if api.retry_after == Some(3)) && e.code() == "rate_limited"
             )
         );
         assert!(
-            into_response(raw(502, "Bad gateway")).is_err_and(|e| matches!(&e, Error::Api(api) if api.status == 502))
+            into_response(raw(502, "Bad gateway"), false)
+                .is_err_and(|e| matches!(&e, Error::Api(api) if api.status == 502))
         );
     }
 }

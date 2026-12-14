@@ -340,6 +340,8 @@ oxa services scale NAME [--replicas N] [--cpu 500m] [--memory 512Mi] [--sleep-af
 oxa services create NAME --kind web|api|worker|cron | update NAME | remove NAME | delete NAME
 oxa cron runs NAME | run NAME
 oxa logs [--service S] [--deployment N] [--stream stderr] [--since 10m] [--grep TEXT] [-n 200] [--follow]
+oxa --json logs ...                                      # one object per line: at, stream, level, message, fields
+oxa agents-md [--file AGENTS.md] [--stdout]              # the project's agent guide, between the marker lines
 oxa domains list | add HOST --service S [--redirect-to HOST] | show HOST | verify HOST | remove HOST
 oxa migrations plan | apply [--dir PATH] [--yes] | list
 ```
