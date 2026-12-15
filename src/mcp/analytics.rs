@@ -1,6 +1,6 @@
 //! MCP tools for analytics v2 (`insights.md` "Agents (MCP and API)"):
 //! `analytics_overview`, `analytics_realtime`, `analytics_query`,
-//! `analytics_funnel`, `analytics_retention`, `analytics_paths`, `analytics_sql`. Read-only;
+//! `analytics_funnel`, `analytics_attribution`, `analytics_retention`, `analytics_paths`, `analytics_sql`. Read-only;
 //! the token needs `metrics:read`. Answers are trimmed to 200 rows.
 
 use schemars::JsonSchema;
@@ -81,6 +81,20 @@ pub struct FunnelArgs {
     /// optional filters), window ("1m"–"90d", default "1d"), by ("visitor" or "user"), order ("ordered",
     /// "strict" or "any"), breakdown (a dimension), filters, time_zone.
     pub funnel: Map<String, Value>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AttributionArgs {
+    /// Project id, slug or name. Default: the linked project.
+    pub project: Option<String>,
+    /// Environment name or id. Default: production.
+    pub environment: Option<String>,
+    /// Keys: range, conversion (a step; default { "event": "purchase" }), model ("first_touch", "last_touch"
+    /// or "linear"), lookback_days (1–90, default 30), dimension ("source", "referrer_host", "utm_source",
+    /// "utm_medium", "utm_campaign", "utm_term", "utm_content", "landing_page", "country" or "device"),
+    /// limit, filters, time_zone.
+    pub attribution: Map<String, Value>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -187,6 +201,10 @@ impl Backend {
 
     pub fn analytics_funnel(&self, args: &FunnelArgs) -> Result<Value> {
         self.analytics_ask(&target!(args), "funnel", args.funnel.clone())
+    }
+
+    pub fn analytics_attribution(&self, args: &AttributionArgs) -> Result<Value> {
+        self.analytics_ask(&target!(args), "attribution", args.attribution.clone())
     }
 
     pub fn analytics_retention(&self, args: &RetentionArgs) -> Result<Value> {

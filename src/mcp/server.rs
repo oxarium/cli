@@ -9,7 +9,7 @@ use rmcp::model::{CallToolResult, Implementation, ServerCapabilities, ServerConf
 use rmcp::{ServerHandler, tool, tool_handler, tool_router};
 use serde_json::{Value, json};
 
-use super::analytics::{FunnelArgs, OverviewArgs, PathsArgs, QueryArgs, RealtimeArgs, RetentionArgs, SqlArgs};
+use super::analytics::{AttributionArgs, FunnelArgs, OverviewArgs, PathsArgs, QueryArgs, RealtimeArgs, RetentionArgs, SqlArgs};
 use super::billing::{
     AnalyticsArgs, AttributeDefineArgs, ConnectionArgs, LedgerAdjustArgs, LedgerBalanceArgs, PaymentsListArgs,
     ProductUpsertArgs, RedeliverArgs, UsersListArgs,
@@ -495,6 +495,16 @@ impl Server {
     )]
     async fn analytics_funnel(&self, Parameters(args): Parameters<FunnelArgs>) -> CallToolResult {
         self.call(move |b| b.analytics_funnel(&args)).await
+    }
+
+    #[tool(
+        name = "analytics_attribution",
+        description = "Analytics v2 attribution: purchases (or a goal) and revenue by the source, campaign or landing \
+                       page of the sessions before them; first touch, last touch or linear.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn analytics_attribution(&self, Parameters(args): Parameters<AttributionArgs>) -> CallToolResult {
+        self.call(move |b| b.analytics_attribution(&args)).await
     }
 
     #[tool(
