@@ -186,6 +186,14 @@ impl Client {
         self.get(&format!("/v1/projects/{}/analytics{query}", id_segment("project", project_id)?))
     }
 
+    /// Analytics v2 (`insights.md` "Web analytics v2"): `POST
+    /// /v1/environments/{id}/analytics/v2/{kind}` (`query`, `overview`,
+    /// `funnel`, `retention`, `paths`), or `GET …/realtime` (`body` unused).
+    pub fn analytics_v2(&self, environment_id: &str, kind: &str, body: &Value) -> Result<Json<Value>> {
+        let path = format!("/v1/environments/{}/analytics/v2/{kind}", id_segment("environment", environment_id)?);
+        if kind == "realtime" { self.get(&path) } else { self.write(Method::Post, &path, body, None) }
+    }
+
     /// `GET /v1/workspaces/{id}/summary`: the workspace across its projects (`range` 7d or 30d).
     pub fn workspace_summary(&self, workspace_id: &str, range: Option<&str>) -> Result<Json<Value>> {
         let query = query_string(&[("range", range)]);

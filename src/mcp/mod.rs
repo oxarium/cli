@@ -4,6 +4,7 @@
 //! `OXA_API_URL` or the credentials file) and the link file of its working
 //! directory. stdout carries only JSON-RPC; nothing else is printed there.
 
+mod analytics;
 pub mod billing;
 mod compute;
 mod imports;

@@ -9,6 +9,7 @@ use rmcp::model::{CallToolResult, Implementation, ServerCapabilities, ServerConf
 use rmcp::{ServerHandler, tool, tool_handler, tool_router};
 use serde_json::{Value, json};
 
+use super::analytics::{FunnelArgs, OverviewArgs, PathsArgs, QueryArgs, RealtimeArgs, RetentionArgs};
 use super::billing::{
     AnalyticsArgs, AttributeDefineArgs, ConnectionArgs, LedgerAdjustArgs, LedgerBalanceArgs, PaymentsListArgs,
     ProductUpsertArgs, RedeliverArgs, UsersListArgs,
@@ -459,6 +460,60 @@ impl Server {
     async fn analytics_report(&self, Parameters(args): Parameters<AnalyticsArgs>) -> CallToolResult {
         self.call(move |b| b.analytics_report(&args)).await
     }
+
+    #[tool(
+        name = "analytics_overview",
+        description = "Analytics v2 overview: visitors, sessions, bounce rate, series, top pages, sources, events.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn analytics_overview(&self, Parameters(args): Parameters<OverviewArgs>) -> CallToolResult {
+        self.call(move |b| b.analytics_overview(&args)).await
+    }
+
+    #[tool(
+        name = "analytics_realtime",
+        description = "Analytics v2 now: visitors in the last 5 and 30 minutes, top pages and events.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn analytics_realtime(&self, Parameters(args): Parameters<RealtimeArgs>) -> CallToolResult {
+        self.call(move |b| b.analytics_realtime(&args)).await
+    }
+
+    #[tool(
+        name = "analytics_query",
+        description = "Analytics v2 query: metrics by dimensions over a range, with filters, series, comparison.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn analytics_query(&self, Parameters(args): Parameters<QueryArgs>) -> CallToolResult {
+        self.call(move |b| b.analytics_query(&args)).await
+    }
+
+    #[tool(
+        name = "analytics_funnel",
+        description = "Analytics v2 funnel: conversion and time between ordered steps, per visitor or user.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn analytics_funnel(&self, Parameters(args): Parameters<FunnelArgs>) -> CallToolResult {
+        self.call(move |b| b.analytics_funnel(&args)).await
+    }
+
+    #[tool(
+        name = "analytics_retention",
+        description = "Analytics v2 retention: cohorts by first event and who comes back in later periods.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn analytics_retention(&self, Parameters(args): Parameters<RetentionArgs>) -> CallToolResult {
+        self.call(move |b| b.analytics_retention(&args)).await
+    }
+
+    #[tool(
+        name = "analytics_paths",
+        description = "Analytics v2 paths: the most common next or previous steps from a page or event.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn analytics_paths(&self, Parameters(args): Parameters<PathsArgs>) -> CallToolResult {
+        self.call(move |b| b.analytics_paths(&args)).await
+    }
 }
 
 #[tool_handler(router = self.tool_router)]
@@ -495,7 +550,13 @@ mod tests {
         assert_eq!(
             names,
             [
+                "analytics_funnel",
+                "analytics_overview",
+                "analytics_paths",
+                "analytics_query",
+                "analytics_realtime",
                 "analytics_report",
+                "analytics_retention",
                 "approvals_list",
                 "attribute_define",
                 "audit_list",
@@ -553,6 +614,12 @@ mod tests {
                     "migration_status",
                     "ledger_balance",
                     "analytics_report",
+                    "analytics_overview",
+                    "analytics_realtime",
+                    "analytics_query",
+                    "analytics_funnel",
+                    "analytics_retention",
+                    "analytics_paths",
                 ]
                 .contains(&tool.name.as_ref());
             assert_eq!(read_only, is_read, "{}", tool.name);
