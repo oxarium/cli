@@ -9,7 +9,7 @@ use rmcp::model::{CallToolResult, Implementation, ServerCapabilities, ServerConf
 use rmcp::{ServerHandler, tool, tool_handler, tool_router};
 use serde_json::{Value, json};
 
-use super::analytics::{FunnelArgs, OverviewArgs, PathsArgs, QueryArgs, RealtimeArgs, RetentionArgs};
+use super::analytics::{FunnelArgs, OverviewArgs, PathsArgs, QueryArgs, RealtimeArgs, RetentionArgs, SqlArgs};
 use super::billing::{
     AnalyticsArgs, AttributeDefineArgs, ConnectionArgs, LedgerAdjustArgs, LedgerBalanceArgs, PaymentsListArgs,
     ProductUpsertArgs, RedeliverArgs, UsersListArgs,
@@ -514,6 +514,15 @@ impl Server {
     async fn analytics_paths(&self, Parameters(args): Parameters<PathsArgs>) -> CallToolResult {
         self.call(move |b| b.analytics_paths(&args)).await
     }
+
+    #[tool(
+        name = "analytics_sql",
+        description = "Analytics v2 read-only SQL: one SELECT over this environment's events view.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn analytics_sql(&self, Parameters(args): Parameters<SqlArgs>) -> CallToolResult {
+        self.call(move |b| b.analytics_sql(&args)).await
+    }
 }
 
 #[tool_handler(router = self.tool_router)]
@@ -557,6 +566,7 @@ mod tests {
                 "analytics_realtime",
                 "analytics_report",
                 "analytics_retention",
+                "analytics_sql",
                 "approvals_list",
                 "attribute_define",
                 "audit_list",
@@ -620,6 +630,7 @@ mod tests {
                     "analytics_funnel",
                     "analytics_retention",
                     "analytics_paths",
+                    "analytics_sql",
                 ]
                 .contains(&tool.name.as_ref());
             assert_eq!(read_only, is_read, "{}", tool.name);
