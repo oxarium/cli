@@ -5,7 +5,7 @@
 
 use serde_json::{Value, json};
 
-use super::url::{id_segment, query_string};
+use super::url::{encode, id_segment, query_string};
 use super::{Change, Client, Json, Method, RequestOptions};
 use crate::error::Result;
 
@@ -192,6 +192,21 @@ impl Client {
     pub fn analytics_v2(&self, environment_id: &str, kind: &str, body: &Value) -> Result<Json<Value>> {
         let path = format!("/v1/environments/{}/analytics/v2/{kind}", id_segment("environment", environment_id)?);
         if kind == "realtime" { self.get(&path) } else { self.write(Method::Post, &path, body, None) }
+    }
+
+    /// `GET …/analytics/v2/users` (identified users), or `…/users/{user_id}` (one user's timeline).
+    pub fn analytics_users(
+        &self,
+        environment_id: &str,
+        user_id: Option<&str>,
+        params: &[(&str, Option<&str>)],
+    ) -> Result<Json<Value>> {
+        let mut path = format!("/v1/environments/{}/analytics/v2/users", id_segment("environment", environment_id)?);
+        if let Some(user_id) = user_id {
+            path.push('/');
+            path.push_str(&encode(user_id));
+        }
+        self.get(&format!("{path}{}", query_string(params)))
     }
 
     /// `GET /v1/workspaces/{id}/summary`: the workspace across its projects (`range` 7d or 30d).

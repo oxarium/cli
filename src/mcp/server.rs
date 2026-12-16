@@ -9,7 +9,7 @@ use rmcp::model::{CallToolResult, Implementation, ServerCapabilities, ServerConf
 use rmcp::{ServerHandler, tool, tool_handler, tool_router};
 use serde_json::{Value, json};
 
-use super::analytics::{AttributionArgs, FunnelArgs, OverviewArgs, PathsArgs, QueryArgs, RealtimeArgs, RetentionArgs, SqlArgs};
+use super::analytics::{AttributionArgs, FunnelArgs, OverviewArgs, PathsArgs, QueryArgs, RealtimeArgs, RetentionArgs, SqlArgs, UserArgs};
 use super::billing::{
     AnalyticsArgs, AttributeDefineArgs, ConnectionArgs, LedgerAdjustArgs, LedgerBalanceArgs, PaymentsListArgs,
     ProductUpsertArgs, RedeliverArgs, UsersListArgs,
@@ -499,8 +499,7 @@ impl Server {
 
     #[tool(
         name = "analytics_attribution",
-        description = "Analytics v2 attribution: purchases (or a goal) and revenue by the source, campaign or landing \
-                       page of the sessions before them; first touch, last touch or linear.",
+        description = "Analytics v2 attribution: purchases (or a goal) and revenue by source, campaign or landing page.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn analytics_attribution(&self, Parameters(args): Parameters<AttributionArgs>) -> CallToolResult {
@@ -523,6 +522,15 @@ impl Server {
     )]
     async fn analytics_paths(&self, Parameters(args): Parameters<PathsArgs>) -> CallToolResult {
         self.call(move |b| b.analytics_paths(&args)).await
+    }
+
+    #[tool(
+        name = "analytics_user",
+        description = "Analytics v2 users: identified users seen in a range, or with user_id one user's timeline.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn analytics_user(&self, Parameters(args): Parameters<UserArgs>) -> CallToolResult {
+        self.call(move |b| b.analytics_user(&args)).await
     }
 
     #[tool(
@@ -569,6 +577,7 @@ mod tests {
         assert_eq!(
             names,
             [
+                "analytics_attribution",
                 "analytics_funnel",
                 "analytics_overview",
                 "analytics_paths",
@@ -577,6 +586,7 @@ mod tests {
                 "analytics_report",
                 "analytics_retention",
                 "analytics_sql",
+                "analytics_user",
                 "approvals_list",
                 "attribute_define",
                 "audit_list",
@@ -635,12 +645,14 @@ mod tests {
                     "ledger_balance",
                     "analytics_report",
                     "analytics_overview",
+                    "analytics_attribution",
                     "analytics_realtime",
                     "analytics_query",
                     "analytics_funnel",
                     "analytics_retention",
                     "analytics_paths",
                     "analytics_sql",
+                    "analytics_user",
                 ]
                 .contains(&tool.name.as_ref());
             assert_eq!(read_only, is_read, "{}", tool.name);
