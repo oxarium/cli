@@ -2,6 +2,7 @@
 name = "oxarium-cli"
 version = "0.1.0"
 edition = "2024"
+license = "Apache-2.0"
 rust-version = "1.94"
 publish = false
 description = "Command-line client and MCP server for the platform API"

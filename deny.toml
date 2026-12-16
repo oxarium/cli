@@ -28,7 +28,7 @@ allow = [
     "Unlicense",
     "Zlib",
 ]
-# The crate itself is `publish = false` (no license chosen yet).
+# The crate itself is ours (Apache-2.0, `publish = false`).
 private = { ignore = true }
 
 [bans]
