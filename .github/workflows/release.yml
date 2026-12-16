@@ -66,6 +66,13 @@ jobs:
           v="${GITHUB_REF_NAME#v}"; [[ "$GITHUB_REF" == refs/tags/v* ]] || v="0.0.0-edge.${GITHUB_SHA::7}"
           mkdir -p dist
           cp "target/${{ matrix.target }}/release/oxa${{ matrix.ext }}" "dist/oxa-$v-${{ matrix.target }}${{ matrix.ext }}"
+          # Licence notices of what this target's binary links, from Cargo.lock (one file per
+          # target: the dependency set differs by platform). LICENSE once, from one target.
+          py=python3; [ "${{ runner.os }}" = Windows ] && py=python
+          cargo metadata --format-version 1 --locked --filter-platform "${{ matrix.target }}" \
+            | "$py" scripts/third_party.py --package oxarium-cli --target "${{ matrix.target }}" \
+            > "dist/THIRD-PARTY-NOTICES-${{ matrix.target }}.md"
+          if [ "${{ matrix.target }}" = x86_64-unknown-linux-musl ]; then cp LICENSE dist/; fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: ${{ !matrix.tag_only || startsWith(github.ref, 'refs/tags/v') }}
         with: { name: "oxa-${{ matrix.target }}", path: dist/ }
@@ -79,7 +86,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with: { path: dist, merge-multiple: true }
-      - run: cd dist && sha256sum oxa-* > SHA256SUMS
+      - run: cd dist && sha256sum oxa-* THIRD-PARTY-NOTICES-* LICENSE > SHA256SUMS
       - env: { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
         run: |
           pre=""; [[ "$GITHUB_REF_NAME" == v0.* ]] && pre=--prerelease
