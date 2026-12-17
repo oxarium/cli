@@ -158,6 +158,144 @@ pub enum Command {
     AgentsMd(AgentsMdArgs),
     /// Run the MCP server on stdio (for Claude Code, Cursor, Codex)
     Mcp(McpArgs),
+    /// Settings of a self-hosted server: mail, storage, sign-in, Telegram, analytics (operators;
+    /// signs in with password and second factor)
+    Settings(SettingsArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct SettingsArgs {
+    /// Email of the operator account to sign in with [default: asked]
+    #[arg(long, global = true, value_name = "EMAIL")]
+    pub email: Option<String>,
+    #[command(subcommand)]
+    pub cmd: Option<SettingsCmd>,
+}
+
+/// A secret is read from `--…-file` or a hidden prompt; empty at the prompt keeps the stored one.
+#[derive(Debug, Subcommand)]
+pub enum SettingsCmd {
+    /// Every group: where it comes from and whether it is applied (the default)
+    #[command(visible_alias = "ls")]
+    List,
+    /// One group's values (secrets only as set or unset)
+    Show { group: SettingsGroup },
+    /// Outgoing mail (sign-in codes, invitations)
+    Smtp {
+        /// From address, e.g. "Oxarium <login@example.com>" [default: the stored one]
+        #[arg(long, value_name = "ADDRESS")]
+        from: Option<String>,
+        /// File holding the SMTP URL: smtps://user:pass@host:465 or smtp://user:pass@host:587
+        #[arg(long, value_name = "PATH")]
+        url_file: Option<PathBuf>,
+    },
+    /// Object storage for backups, the WAL archive and logs
+    #[command(visible_alias = "s3")]
+    Storage {
+        /// e.g. https://<account>.r2.cloudflarestorage.com
+        #[arg(long, value_name = "URL")]
+        endpoint: Option<String>,
+        /// [default: the stored one, else auto]
+        #[arg(long)]
+        region: Option<String>,
+        #[arg(long)]
+        bucket: Option<String>,
+        /// Prefix inside the bucket ("" for none)
+        #[arg(long)]
+        prefix: Option<String>,
+        /// Path-style addressing (MinIO, Garage, Ceph; not R2 or AWS)
+        #[arg(long, value_name = "BOOL", num_args = 0..=1, default_missing_value = "true")]
+        path_style: Option<bool>,
+        #[arg(long, value_name = "ID")]
+        access_key_id: Option<String>,
+        /// File holding the secret access key
+        #[arg(long, value_name = "PATH")]
+        secret_file: Option<PathBuf>,
+    },
+    /// Console sign-in with GitHub or Google
+    Oauth {
+        #[arg(long, value_name = "ID", conflicts_with = "no_github")]
+        github_client_id: Option<String>,
+        /// File holding the GitHub client secret
+        #[arg(long, value_name = "PATH", conflicts_with = "no_github")]
+        github_secret_file: Option<PathBuf>,
+        /// Turn GitHub sign-in off
+        #[arg(long)]
+        no_github: bool,
+        #[arg(long, value_name = "ID", conflicts_with = "no_google")]
+        google_client_id: Option<String>,
+        /// File holding the Google client secret
+        #[arg(long, value_name = "PATH", conflicts_with = "no_google")]
+        google_secret_file: Option<PathBuf>,
+        /// Turn Google sign-in off
+        #[arg(long)]
+        no_google: bool,
+    },
+    /// The alerts bot
+    Telegram {
+        /// Without the @ [default: the stored one]
+        #[arg(long, value_name = "NAME")]
+        bot_username: Option<String>,
+        /// File holding the bot token from @BotFather
+        #[arg(long, value_name = "PATH")]
+        token_file: Option<PathBuf>,
+        /// File holding a webhook secret (without one the bot polls)
+        #[arg(long, value_name = "PATH")]
+        webhook_secret_file: Option<PathBuf>,
+    },
+    /// Web analytics mode
+    Analytics {
+        #[arg(long, value_enum)]
+        mode: Option<AnalyticsMode>,
+        /// unix:/path, http://127.0.0.1:port or https://host:port
+        #[arg(long, value_name = "URL")]
+        shard_url: Option<String>,
+        /// SHA-256 of a TCP shard's certificate (64 hex characters)
+        #[arg(long, value_name = "HEX")]
+        shard_tls_sha256: Option<String>,
+        /// File holding a TCP shard's token
+        #[arg(long, value_name = "PATH")]
+        shard_token_file: Option<PathBuf>,
+    },
+    /// Check the group the server runs with now (a test mail, a test object, ...), changing nothing
+    Test { group: SettingsGroup },
+    /// Forget the stored group; the server restarts without it
+    #[command(visible_aliases = ["rm", "delete"])]
+    Forget {
+        group: SettingsGroup,
+        /// Do not ask for confirmation (required without a terminal)
+        #[arg(long, short)]
+        yes: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum SettingsGroup {
+    Smtp,
+    #[value(alias = "s3")]
+    Storage,
+    Oauth,
+    Telegram,
+    Analytics,
+}
+
+impl SettingsGroup {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Smtp => "smtp",
+            Self::Storage => "storage",
+            Self::Oauth => "oauth",
+            Self::Telegram => "telegram",
+            Self::Analytics => "analytics",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum AnalyticsMode {
+    Embedded,
+    Shard,
+    Off,
 }
 
 #[derive(Clone, Debug, Args)]

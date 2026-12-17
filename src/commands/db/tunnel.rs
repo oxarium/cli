@@ -252,7 +252,7 @@ impl Endpoint {
         } else {
             None
         };
-        Ok(Self { url, host, port, tls, authorization: client.authorization().clone(), idle_timeout })
+        Ok(Self { url, host, port, tls, authorization: client.authorization()?.clone(), idle_timeout })
     }
 }
 

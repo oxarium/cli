@@ -23,6 +23,7 @@ mod members;
 mod migrations;
 mod projects;
 mod services;
+mod settings;
 mod users;
 mod vars;
 mod workspaces;
@@ -156,5 +157,6 @@ pub fn run(cli: Cli, out: Output) -> Result<Exit> {
         Command::Init(args) => init::run(&ctx, &args),
         Command::AgentsMd(args) => agents_md::run(&ctx, &args),
         Command::Mcp(args) => mcp::run(&ctx, &args),
+        Command::Settings(args) => settings::run(&ctx, args),
     }
 }

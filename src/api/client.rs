@@ -4,6 +4,9 @@
 //!   roots; plain HTTP only to loopback (see `url.rs`).
 //! - Timeouts: 10 s to connect, 30 s per request.
 //! - Redirects are never followed, so the bearer token cannot leak to another host.
+//! - A session client (`settings`, operator routes that refuse API tokens) signs in as a person
+//!   and sends the session cookie instead, with `Sec-Fetch-Site: same-origin` for the CSRF check
+//!   (a cookie session's writes need it; this client is not a browser that another site drives).
 //! - Retries with exponential backoff only for safe methods (GET), on 429/503
 //!   (honouring `Retry-After`) and on connection failures. PUT and DELETE are not
 //!   retried: on production they create approval requests, so repeating them is
@@ -115,13 +118,21 @@ pub struct RequestOptions<'a> {
     pub text: bool,
 }
 
+/// How a client proves who it is.
+#[derive(Clone)]
+enum Credential {
+    /// `Bearer <token>`, marked sensitive.
+    Bearer(HeaderValue),
+    /// A signed-in person's session cookie (`name=value`, marked sensitive); none before sign-in.
+    Session(Option<HeaderValue>),
+}
+
 #[derive(Clone)]
 pub struct Client {
     agent: ureq::Agent,
     base: ApiUrl,
     token: Secret,
-    /// `Bearer <token>`, marked sensitive.
-    authorization: HeaderValue,
+    credential: Credential,
     /// `X-Agent-Name` / `X-Agent-Prompt` (AG-05), sent on writes only.
     note: Arc<AgentNote>,
 }
@@ -158,6 +169,15 @@ impl Client {
         let mut authorization = HeaderValue::try_from(format!("Bearer {}", token.expose()))
             .map_err(|_| Error::config("the API token contains characters that are not allowed in an HTTP header"))?;
         authorization.set_sensitive(true);
+        Ok(Self::build(base, token, Credential::Bearer(authorization)))
+    }
+
+    /// A client that signs in as a person ([`Self::sign_in`]) instead of using an API token.
+    pub fn session(base: ApiUrl) -> Self {
+        Self::build(base, Secret::new(String::new()), Credential::Session(None))
+    }
+
+    fn build(base: ApiUrl, token: Secret, credential: Credential) -> Self {
         let tls = ureq::tls::TlsConfig::builder()
             .provider(ureq::tls::TlsProvider::Rustls)
             .root_certs(ureq::tls::RootCerts::WebPki)
@@ -178,7 +198,48 @@ impl Client {
         if let Some(name) = brand::env_value("AGENT_NAME").and_then(|n| note_value(&n, AGENT_NAME_MAX)) {
             let _ = note.name.set(name);
         }
-        Ok(Self { agent: config.into(), base, token, authorization, note: Arc::new(note) })
+        Self { agent: config.into(), base, token, credential, note: Arc::new(note) }
+    }
+
+    /// `POST`s a sign-in step (`/v1/auth/login`, `/v1/auth/login/mfa`) and keeps the session
+    /// cookie it sets. Returns the answer; never retried (a password attempt counts).
+    pub fn sign_in(&mut self, path: &str, body: &Value) -> Result<Response> {
+        if !matches!(self.credential, Credential::Session(_)) {
+            return Err(Error::config("an API-token client does not sign in"));
+        }
+        let url = format!("{}{path}", self.base);
+        let bytes =
+            serde_json::to_vec(body).map_err(|e| Error::usage(format!("cannot encode the request body: {e}")))?;
+        let extra = Extra { reason: None, approval: None, idempotency: None, timeout: None, text: false };
+        let raw =
+            self.send_once(Method::Post, &url, Some(&bytes), &extra).map_err(|e| map_transport_error(&e, &url))?;
+        let cookie = raw.session_cookie.clone();
+        let response = into_response(raw, false)?;
+        if let Some(cookie) = cookie {
+            let mut value = HeaderValue::try_from(cookie)
+                .map_err(|_| Error::invalid_response("the session cookie has characters not allowed in a header"))?;
+            value.set_sensitive(true);
+            self.credential = Credential::Session(Some(value));
+        }
+        Ok(response)
+    }
+
+    /// Whether a session client holds a session (after [`Self::sign_in`]).
+    pub fn signed_in(&self) -> bool {
+        matches!(self.credential, Credential::Session(Some(_)))
+    }
+
+    /// The headers that say who is asking.
+    fn credential_headers(&self, mut builder: http::request::Builder) -> http::request::Builder {
+        match &self.credential {
+            Credential::Bearer(authorization) => builder.header(http::header::AUTHORIZATION, authorization.clone()),
+            Credential::Session(cookie) => {
+                if let Some(cookie) = cookie {
+                    builder = builder.header(http::header::COOKIE, cookie.clone());
+                }
+                builder.header("sec-fetch-site", "same-origin")
+            }
+        }
     }
 
     /// The agent's name when `OXA_AGENT_NAME` did not give one (the MCP
@@ -194,9 +255,13 @@ impl Client {
         &self.base
     }
 
-    /// `Bearer <token>`, marked sensitive, for the tunnel's WebSocket upgrade.
-    pub fn authorization(&self) -> &HeaderValue {
-        &self.authorization
+    /// `Bearer <token>`, marked sensitive, for the tunnel's WebSocket upgrade (API-token
+    /// clients only).
+    pub fn authorization(&self) -> Result<&HeaderValue> {
+        match &self.credential {
+            Credential::Bearer(authorization) => Ok(authorization),
+            Credential::Session(_) => Err(Error::config("a signed-in session cannot open a tunnel")),
+        }
     }
 
     /// Sends a request; `path_and_query` starts with `/v1/`. Non-2xx answers
@@ -271,10 +336,8 @@ impl Client {
         body: Option<&[u8]>,
         extra: &Extra<'_>,
     ) -> Result<RawResponse, ureq::Error> {
-        let mut builder = http::Request::builder()
-            .method(method.as_http())
-            .uri(url)
-            .header(http::header::AUTHORIZATION, self.authorization.clone())
+        let builder = self.credential_headers(http::Request::builder().method(method.as_http()).uri(url));
+        let mut builder = builder
             .header(http::header::ACCEPT, if extra.text { "text/*, application/json" } else { "application/json" });
         if let Some(reason) = extra.reason {
             // Sent as UTF-8 bytes, as the contract allows; control characters were removed.
@@ -309,10 +372,8 @@ impl Client {
     /// answers become [`Error::Api`].
     pub fn open_stream(&self, path_and_query: &str) -> Result<Box<dyn Read>> {
         let url = format!("{}{path_and_query}", self.base);
-        let request = http::Request::builder()
-            .method(http::Method::GET)
-            .uri(&url)
-            .header(http::header::AUTHORIZATION, self.authorization.clone())
+        let request = self
+            .credential_headers(http::Request::builder().method(http::Method::GET).uri(&url))
             .header(http::header::ACCEPT, "text/event-stream")
             .body(())
             .map_err(|e| Error::config(format!("invalid request URL: {e}")))?;
@@ -437,7 +498,19 @@ struct RawResponse {
     status: u16,
     retry_after: Option<u64>,
     location: Option<String>,
+    /// `name=value` of the session cookie the answer sets, if any.
+    session_cookie: Option<String>,
     body: Vec<u8>,
+}
+
+/// The session cookie's names (`__Host-sid` over HTTPS, `sid` on local HTTP).
+const SESSION_COOKIES: [&str; 2] = ["__Host-sid", "sid"];
+
+/// `name=value` of a session cookie in a `Set-Cookie` value (an empty value clears it: none).
+fn session_cookie(set_cookie: &str) -> Option<String> {
+    let pair = set_cookie.split(';').next()?.trim();
+    let (name, value) = pair.split_once('=')?;
+    (SESSION_COOKIES.contains(&name) && !value.is_empty()).then(|| pair.to_owned())
 }
 
 impl RawResponse {
@@ -445,9 +518,15 @@ impl RawResponse {
         let header = |name: &str| response.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_owned);
         let retry_after = header("retry-after").and_then(|v| v.trim().parse::<u64>().ok());
         let location = header("location");
+        let session_cookie = response
+            .headers()
+            .get_all(http::header::SET_COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .find_map(session_cookie);
         let status = response.status().as_u16();
         let body = response.body_mut().with_config().limit(MAX_BODY_BYTES).read_to_vec()?;
-        Ok(Self { status, retry_after, location, body })
+        Ok(Self { status, retry_after, location, session_cookie, body })
     }
 }
 
@@ -554,6 +633,15 @@ fn tls_error(err: &rustls::Error, host: &str) -> Error {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_set_session_cookie_is_kept() {
+        assert_eq!(session_cookie("__Host-sid=abc; Path=/; Secure; HttpOnly"), Some("__Host-sid=abc".to_owned()));
+        assert_eq!(session_cookie("sid=xyz; Path=/"), Some("sid=xyz".to_owned()));
+        assert_eq!(session_cookie("__Host-sid=; Max-Age=0"), None, "a clearing cookie is no session");
+        assert_eq!(session_cookie("theme=dark"), None);
+        assert_eq!(session_cookie("xsid=1"), None);
+    }
+
     use super::*;
 
     #[test]
@@ -595,6 +683,7 @@ mod tests {
             status,
             retry_after: Some(3),
             location: None,
+            session_cookie: None,
             body: body.as_bytes().to_vec(),
         };
         assert!(into_response(raw(204, ""), false).is_ok_and(|r| r.body.is_none()));
