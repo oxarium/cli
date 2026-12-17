@@ -362,7 +362,15 @@ impl Client {
                 let request = builder.header(http::header::CONTENT_TYPE, "application/json").body(bytes)?;
                 self.agent.run(self.with_timeout(request, extra.timeout))?
             }
-            None => self.agent.run(self.with_timeout(builder.body(())?, extra.timeout))?,
+            None if matches!(method, Method::Get) => {
+                self.agent.run(self.with_timeout(builder.body(())?, extra.timeout))?
+            }
+            // A write without a body says `Content-Length: 0`: ureq would otherwise send an empty
+            // chunked body, which the CSRF check of a cookie session reads as a non-JSON body.
+            None => {
+                let empty: &[u8] = &[];
+                self.agent.run(self.with_timeout(builder.body(empty)?, extra.timeout))?
+            }
         };
         RawResponse::read(response)
     }
