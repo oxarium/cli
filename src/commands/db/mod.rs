@@ -284,7 +284,7 @@ fn on_database(
                 RestoreTarget::Time(t) => format!("its state at {t}"),
                 RestoreTarget::Backup(b) => format!("backup {}", display(b)),
             };
-            if matches!(restore, RestoreTarget::Time(_)) && db.backup.mode == "daily" {
+            if matches!(restore, RestoreTarget::Time(_)) && db.backup.backup_only() {
                 // The API answers 422 restore_target_out_of_range; say why, with the backups.
                 let window = restore_window(client, id).map(|w| format!(" {w}")).unwrap_or_default();
                 return Err(Error::invalid(format!(

@@ -437,7 +437,7 @@ impl Backend {
             _ => return Err(Error::invalid("pass exactly one of time and backup")),
         };
         let db = self.database(args.project.as_deref(), &args.environment)?;
-        if matches!(target, RestoreTarget::Time(_)) && db.value.backup.mode == "daily" {
+        if matches!(target, RestoreTarget::Time(_)) && db.value.backup.backup_only() {
             return Err(Error::invalid(
                 "this database keeps daily backups: restore to a backup name from db_backups, not to a time",
             ));

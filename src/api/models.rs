@@ -265,10 +265,22 @@ pub struct DatabaseConnection {
 pub struct DatabaseBackup {
     pub mode: String,
     pub retention_days: i64,
+    /// Days back a restore to a time may go; `None`: a `daily` database
+    /// restores to a backup only (database.md "Retention by plan").
+    pub pitr_days: Option<i64>,
     pub earliest_restore_at: Option<String>,
     pub latest_restore_at: Option<String>,
     pub last_backup_at: Option<String>,
     pub healthy: bool,
+}
+
+impl DatabaseBackup {
+    /// Restores to a time are refused: a `daily` database without a window
+    /// (the cloud's free tier with billing off). Self-hosted and planned
+    /// databases have `pitr_days`.
+    pub fn backup_only(&self) -> bool {
+        self.mode == "daily" && self.pitr_days.is_none()
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -806,6 +818,15 @@ pub struct Domain {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_daily_database_with_a_window_restores_to_a_time() {
+        let backup = |v: serde_json::Value| serde_json::from_value::<DatabaseBackup>(v).unwrap();
+        assert!(backup(json!({"mode": "daily", "pitr_days": null})).backup_only());
+        assert!(backup(json!({"mode": "daily"})).backup_only(), "an older server sends no window");
+        assert!(!backup(json!({"mode": "daily", "pitr_days": 7})).backup_only(), "self-hosted, cloud plans");
+        assert!(!backup(json!({"mode": "pitr", "pitr_days": null})).backup_only());
+    }
 
     #[test]
     fn approval_parses_contract_example() {
