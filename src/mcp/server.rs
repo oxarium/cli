@@ -9,7 +9,9 @@ use rmcp::model::{CallToolResult, Implementation, ServerCapabilities, ServerConf
 use rmcp::{ServerHandler, tool, tool_handler, tool_router};
 use serde_json::{Value, json};
 
-use super::analytics::{AttributionArgs, FunnelArgs, OverviewArgs, PathsArgs, QueryArgs, RealtimeArgs, RetentionArgs, SqlArgs, UserArgs};
+use super::analytics::{
+    AttributionArgs, FunnelArgs, OverviewArgs, PathsArgs, QueryArgs, RealtimeArgs, RetentionArgs, SqlArgs, UserArgs,
+};
 use super::billing::{
     AnalyticsArgs, AttributeDefineArgs, ConnectionArgs, LedgerAdjustArgs, LedgerBalanceArgs, PaymentsListArgs,
     ProductUpsertArgs, RedeliverArgs, UsersListArgs,
