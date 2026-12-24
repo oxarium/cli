@@ -15,7 +15,7 @@
 set -eu
 
 # The release workflow refuses a tag that this line does not name.
-VERSION=0.1.0-rc.2
+VERSION=0.1.0-rc.3
 RELEASES=https://github.com/oxarium/cli/releases
 
 say() { printf '%s\n' "$*" >&2; }
