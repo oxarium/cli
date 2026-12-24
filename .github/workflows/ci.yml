@@ -1,87 +1,26 @@
-# Every push and pull request: formatting, clippy (warnings are errors), the tests (the end-to-end ones need a stack and skip here: scripts/e2e.sh), licence and
-# advisory checks (cargo-deny), the third-party notices kept in step with Cargo.lock, and install.sh and the deploy
-# action against a stub release, on Linux and on a Mac.
-# Actions are pinned by commit SHA; only GITHUB_TOKEN is used, read-only.
+# Which Mac runner is there now, and does it build both Mac targets? Never merged.
 name: ci
-
 on:
   push:
-    branches: [main, "ci/**"]
-  pull_request:
-  workflow_dispatch:
-
+    branches: ["ci/mac-probe"]
 permissions:
   contents: read
-
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
-
-env:
-  RUST_VERSION: "1.100.1"
-  CARGO_DENY_VERSION: "0.22.3"
-  CARGO_TERM_COLOR: never
-
 jobs:
-  lint:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - name: Rust
-        run: |
-          rustup toolchain install "$RUST_VERSION" --profile minimal --component rustfmt,clippy
-          rustup default "$RUST_VERSION"
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - name: Formatting
-        run: cargo fmt --all --check
-      - name: Clippy
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - name: Third-party notices match Cargo.lock
-        run: |
-          set -euo pipefail
-          cargo metadata --format-version 1 --locked --filter-platform x86_64-unknown-linux-musl \
-            | python3 scripts/third_party.py --package oxarium-cli > THIRD-PARTY-NOTICES.md
-          git diff --exit-code -- THIRD-PARTY-NOTICES.md ||
-            { echo "::error::THIRD-PARTY-NOTICES.md is out of date: regenerate it (scripts/third_party.py)"; exit 1; }
-
-  scripts:
+  mac:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15]
+        os: [macos-14, macos-15, macos-15-intel, macos-26, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - name: shellcheck
-        if: runner.os == 'Linux'
-        run: shellcheck -S warning install.sh deploy-action/deploy.sh scripts/*.sh
-      - name: install.sh and the deploy action
-        run: scripts/test-install.sh
-
-  deny:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - name: Rust
-        run: rustup toolchain install "$RUST_VERSION" --profile minimal && rustup default "$RUST_VERSION"
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          key: cargo-deny-${{ env.CARGO_DENY_VERSION }}
-      - name: cargo-deny
-        run: command -v cargo-deny >/dev/null || cargo install --locked "cargo-deny@$CARGO_DENY_VERSION"
-      - name: Licences, advisories, bans, sources
-        run: cargo deny --locked check
-
-  test:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - name: Rust
-        run: rustup toolchain install "$RUST_VERSION" --profile minimal && rustup default "$RUST_VERSION"
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - name: Tests
-        run: cargo test --locked --all-targets
+      - run: |
+          set -euo pipefail
+          sw_vers; uname -m; date -u
+          rustup toolchain install 1.100.1 --profile minimal && rustup default 1.100.1
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build --release --locked --target "$target" --bin oxa
+            file "target/$target/release/oxa"; otool -l "target/$target/release/oxa" | grep -A4 LC_BUILD_VERSION
+          done
