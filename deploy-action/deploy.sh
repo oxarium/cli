@@ -109,9 +109,21 @@ deploy() {
       comment "The deployment to $where is built and waits for approval in Oxarium" "" "$approval"
       ;;
     *)
+      failed_because "$result" "$where"
       exit "$code"
       ;;
   esac
+}
+
+# With --json, oxa keeps the reason in the deployment it printed: say it, on the run's page too.
+# Without a deployment (the build or the push failed), oxa has said it in the log already.
+failed_because() { # deployment.json where
+  local why
+  why="$(jq -r 'select(.id) | [.status, .status_message, .status_detail]
+    | map(select(. != null and . != "") | gsub("[\\r\\n]+"; " ")) | join(": ")' "$1" 2>/dev/null || true)"
+  [[ -n "$why" ]] || return 0
+  printf '::error::The deployment to %s did not become ready: %s\n' "$2" "${why:0:600}" >&2
+  summary "The deployment to $2 did not become ready: ${why:0:600}" "" ""
 }
 
 summary() {
