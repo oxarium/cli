@@ -288,14 +288,18 @@ impl Docker {
         let session = RegistrySession { docker: self, config };
         let mut cmd = session.command();
         cmd.args(["login", "--username", brand::REGISTRY_USER, "--password-stdin", registry_host]);
-        self.run(cmd, Some(password)).map_err(|output| {
-            Error::client(
+        self.run(cmd, Some(password)).map_err(|output| match untrusted_hint(&output, registry_host) {
+            Some(hint) => Error::client(
+                ClientCode::Network,
+                format!("docker login to {registry_host} failed{}; {hint}", last_line(&output)),
+            ),
+            None => Error::client(
                 ClientCode::NotLoggedIn,
                 format!(
                     "the registry {registry_host} refused the login{}; the token needs the deployments:write scope",
                     last_line(&output)
                 ),
-            )
+            ),
         })?;
         Ok(session)
     }
@@ -427,7 +431,9 @@ impl RegistrySession<'_> {
         let mut cmd = self.command();
         cmd.args(["push", tag]);
         let output = self.docker.run(cmd, None).map_err(|output| {
-            Error::client(ClientCode::Network, format!("docker push failed{}", last_line(&output)))
+            let host = tag.split('/').next().unwrap_or_default();
+            let hint = untrusted_hint(&output, host).map(|h| format!("; {h}")).unwrap_or_default();
+            Error::client(ClientCode::Network, format!("docker push failed{}{hint}", last_line(&output)))
         })?;
         pushed_digest(&output).ok_or_else(|| {
             Error::invalid_response(format!("docker pushed {tag} but did not report its digest; nothing was deployed"))
@@ -468,6 +474,19 @@ fn relay(stream: impl Read, secrets: &[String], collected: &Mutex<String>) {
     }
 }
 
+/// Docker refused the registry's certificate (a self-hosted server with a certificate of its own CA):
+/// where Docker looks for that CA.
+fn untrusted_hint(output: &str, registry_host: &str) -> Option<String> {
+    let refused = ["x509:", "certificate signed by unknown authority", "failed to verify certificate"];
+    refused.iter().any(|r| output.contains(r)).then(|| {
+        format!(
+            "Docker does not trust the server's certificate: copy the server's CA file to \
+             /etc/docker/certs.d/{registry_host}/ca.crt on the machine that runs the Docker daemon (Docker Desktop: \
+             add it to the system's trusted certificates) and try again"
+        )
+    })
+}
+
 fn last_line(output: &str) -> String {
     match output.lines().rev().find(|l| !l.trim().is_empty()) {
         Some(line) => format!(": {}", crate::sanitize::display(line.trim())),
@@ -496,6 +515,14 @@ pub type Images = BTreeMap<String, String>;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_certificate_names_where_docker_looks() {
+        let refused = "Error response from daemon: Get \"https://console.example.com/v2/\": tls: failed to verify certificate: x509: certificate signed by unknown authority";
+        let hint = untrusted_hint(refused, "console.example.com").unwrap();
+        assert!(hint.contains("/etc/docker/certs.d/console.example.com/ca.crt"), "{hint}");
+        assert!(untrusted_hint("unauthorized: authentication required", "console.example.com").is_none());
+    }
 
     fn service(name: &str, root: &str) -> Service {
         Service { name: name.into(), root: root.into(), ..Service::default_web() }

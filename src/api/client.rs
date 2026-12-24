@@ -169,18 +169,27 @@ impl Client {
         let mut authorization = HeaderValue::try_from(format!("Bearer {}", token.expose()))
             .map_err(|_| Error::config("the API token contains characters that are not allowed in an HTTP header"))?;
         authorization.set_sensitive(true);
-        Ok(Self::build(base, token, Credential::Bearer(authorization)))
+        Self::build(base, token, Credential::Bearer(authorization))
     }
 
     /// A client that signs in as a person ([`Self::sign_in`]) instead of using an API token.
-    pub fn session(base: ApiUrl) -> Self {
+    pub fn session(base: ApiUrl) -> Result<Self> {
         Self::build(base, Secret::new(String::new()), Credential::Session(None))
     }
 
-    fn build(base: ApiUrl, token: Secret, credential: Credential) -> Self {
+    fn build(base: ApiUrl, token: Secret, credential: Credential) -> Result<Self> {
+        // A self-hosted server's own CA (`OXA_CA_FILE`) instead of the compiled-in roots.
+        let roots = match crate::tls::ca_file()? {
+            None => ureq::tls::RootCerts::WebPki,
+            Some(certs) => {
+                let certs: Vec<ureq::tls::Certificate<'static>> =
+                    certs.iter().map(|c| ureq::tls::Certificate::from_der(c.as_ref()).to_owned()).collect();
+                ureq::tls::RootCerts::new_with_certs(&certs)
+            }
+        };
         let tls = ureq::tls::TlsConfig::builder()
             .provider(ureq::tls::TlsProvider::Rustls)
-            .root_certs(ureq::tls::RootCerts::WebPki)
+            .root_certs(roots)
             .unversioned_rustls_crypto_provider(crate::tls::crypto_provider())
             .build();
         let config = ureq::Agent::config_builder()
@@ -198,7 +207,7 @@ impl Client {
         if let Some(name) = brand::env_value("AGENT_NAME").and_then(|n| note_value(&n, AGENT_NAME_MAX)) {
             let _ = note.name.set(name);
         }
-        Self { agent: config.into(), base, token, credential, note: Arc::new(note) }
+        Ok(Self { agent: config.into(), base, token, credential, note: Arc::new(note) })
     }
 
     /// `POST`s a sign-in step (`/v1/auth/login`, `/v1/auth/login/mfa`) and keeps the session
@@ -632,7 +641,16 @@ fn tls_error(err: &rustls::Error, host: &str) -> Error {
                 rustls::CertificateError::UnknownIssuer => "it is not signed by a trusted authority",
                 _ => "it is not trusted",
             };
-            format!("the TLS certificate of {host} was rejected: {why} ({cert:?})")
+            // A self-hosted server with a certificate of its own CA (oxarium-install --tls self-signed).
+            let hint = if matches!(cert, rustls::CertificateError::UnknownIssuer) {
+                format!(
+                    "; for a server with a certificate of its own CA set {}=<its CA file>",
+                    brand::env_var("CA_FILE")
+                )
+            } else {
+                String::new()
+            };
+            format!("the TLS certificate of {host} was rejected: {why} ({cert:?}){hint}")
         }
         other => format!("TLS connection to {host} failed: {other}"),
     };

@@ -6,7 +6,7 @@ use std::path::Path;
 use serde_json::{Map, Value, json};
 
 use super::{archive, config, docker, migrations};
-use crate::api::models::{Deployment, DeploymentCreated};
+use crate::api::models::{Deployment, DeploymentCreated, Meta};
 use crate::api::{Client, Json};
 use crate::brand;
 use crate::error::{ClientCode, Error, Result};
@@ -69,11 +69,25 @@ pub fn upload(
     client: &Client,
     environment_id: &str,
     dir: &Path,
+    request: Map<String, Value>,
+    reason: Option<&str>,
+    notify: impl FnMut(Notice),
+) -> Result<Json<DeploymentCreated>> {
+    let meta = client.meta()?.value;
+    upload_to(client, &meta, environment_id, dir, request, reason, notify)
+}
+
+/// [`upload`] with the instance's meta document already read.
+pub fn upload_to(
+    client: &Client,
+    meta: &Meta,
+    environment_id: &str,
+    dir: &Path,
     mut request: Map<String, Value>,
     reason: Option<&str>,
     mut notify: impl FnMut(Notice),
 ) -> Result<Json<DeploymentCreated>> {
-    if !client.meta()?.value.has("builds") {
+    if !meta.has("builds") {
         return Err(Error::client(
             ClientCode::Invalid,
             format!(

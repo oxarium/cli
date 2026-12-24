@@ -12,7 +12,9 @@ Exit codes: 0 ok, 1 error, 2 usage, 3 unauthenticated/forbidden, 4 not found,
 5 conflict/validation, 6 rate limited, 10 held for approval,
 11 rejected, 12 expired (approvals wait, and a deployment whose approval was).
 
-Environment: OXA_TOKEN, OXA_API_URL override the stored login. NO_COLOR disables colors.";
+Environment: OXA_TOKEN, OXA_API_URL override the stored login. OXA_CA_FILE trusts the CA
+in that PEM file (a server with a certificate of its own) instead of the built-in roots.
+NO_COLOR disables colors.";
 
 #[derive(Debug, Parser)]
 #[command(

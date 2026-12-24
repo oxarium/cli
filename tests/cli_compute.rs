@@ -340,6 +340,105 @@ fn local_build_pushes_and_deploys_the_digest() {
     assert!(!log.contains(TOKEN) && !log.contains("token_in_env=oxt_"), "docker never gets the token: {log}");
 }
 
+/// A stand-in `docker` in `<sandbox>/bin` that logs its arguments to `docker.log`.
+#[cfg(unix)]
+fn fake_docker(sb: &mut common::Sandbox) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+
+    let bin = sb.dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let log = sb.dir.path().join("docker.log");
+    let script = format!(
+        "#!/bin/sh\necho \"$@\" >> '{log}'\ncase \"$1\" in\n\
+         version) echo 27.0.0 ;;\n\
+         context) echo unix:///var/run/docker.sock ;;\n\
+         login) read password; echo \"Login Succeeded\" ;;\n\
+         push) echo \"cli: digest: {DIGEST} size: 1234\" ;;\n\
+         esac\n",
+        log = log.display()
+    );
+    std::fs::write(bin.join("docker"), script).unwrap();
+    std::fs::set_permissions(bin.join("docker"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    sb.set("PATH", &format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()));
+    log
+}
+
+fn shop_project() -> Value {
+    json!({"id": PROJECT, "workspace_id": "w", "name": "shop", "slug": "shop", "ref": "k3x9p2m7q4",
+           "created_at": "2026-12-11T09:00:00Z", "updated_at": "2026-12-11T09:00:00Z"})
+}
+
+/// A self-hosted server: no builds, a registry. `deploy` without a flag builds
+/// here and pushes there.
+#[cfg(unix)]
+#[test]
+fn a_server_with_a_registry_and_no_builds_gets_a_local_build() {
+    let meta =
+        json!({"version": "0.4.0", "features": ["compute", "registries"], "registry_host": "console.example.com"});
+    let mock = Mock::start(vec![
+        ok(environments()),
+        ok(meta),
+        ok(shop_project()),
+        ok(json!({"token": "registry-jwt", "expires_in": 300})),
+        created(deployment(12, "queued", json!({}))),
+    ]);
+    let mut sb = mock.sandbox();
+    let log = fake_docker(&mut sb);
+    std::fs::write(sb.work().join("Dockerfile"), "FROM scratch\n").unwrap();
+    let out = sb.run(&with(&["deploy", "--no-wait"]), "");
+    out.expect(0);
+    assert!(out.stderr.contains("builds nothing itself"), "{}", out.stderr);
+    let reqs = mock.requests();
+    assert_eq!(reqs.len(), 5, "meta once");
+    assert!(reqs[3].line.starts_with("GET /v1/registry/token?service=console.example.com&scope="), "{}", reqs[3].line);
+    assert_eq!(
+        body(&reqs[4])["source"],
+        json!({"type": "images", "images": {"web": format!("console.example.com/k3x9p2m7q4/web@{DIGEST}")}})
+    );
+    assert!(std::fs::read_to_string(log).unwrap().contains("push console.example.com/k3x9p2m7q4/web:cli-"));
+}
+
+/// The same without Docker: what to install, or the GitHub Action.
+#[cfg(unix)]
+#[test]
+fn a_local_build_without_docker_says_what_to_do() {
+    let meta =
+        json!({"version": "0.4.0", "features": ["compute", "registries"], "registry_host": "console.example.com"});
+    let mock = Mock::start(vec![
+        ok(environments()),
+        ok(meta),
+        ok(shop_project()),
+        ok(json!({"token": "registry-jwt", "expires_in": 300})),
+    ]);
+    let mut sb = mock.sandbox();
+    let bin = sb.dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    sb.set("PATH", &bin.display().to_string());
+    std::fs::write(sb.work().join("Dockerfile"), "FROM scratch\n").unwrap();
+    let out = sb.run(&with(&["deploy", "--no-wait"]), "");
+    out.expect(1);
+    assert!(
+        out.stderr.contains("Install Docker") && out.stderr.contains("oxarium/cli/deploy-action"),
+        "{}",
+        out.stderr
+    );
+    assert_eq!(mock.requests().len(), 4, "no deployment was created");
+}
+
+/// A server whose disk is almost full refuses the push scope before anything is built.
+#[test]
+fn a_full_disk_stops_the_push_before_the_build() {
+    let meta =
+        json!({"version": "0.4.0", "features": ["compute", "registries"], "registry_host": "console.example.com"});
+    let mock = Mock::start(vec![ok(environments()), ok(meta), ok(shop_project()), common::problem(507, "disk_full")]);
+    let sb = mock.sandbox();
+    std::fs::write(sb.work().join("Dockerfile"), "FROM scratch\n").unwrap();
+    let out = sb.run(&with(&["deploy", "--no-wait"]), "");
+    assert_ne!(out.code, 0);
+    assert!(out.stderr.contains("oxarium-install status"), "{}", out.stderr);
+    assert_eq!(mock.requests().len(), 4, "nothing built, nothing created");
+}
+
 #[test]
 fn deploy_preview_goes_to_production_with_the_branch() {
     let mock =

@@ -206,7 +206,7 @@ fn sign_in(ctx: &Ctx, email: Option<&str>) -> Result<Client> {
             "settings signs in as an operator with a password and a second factor: run it in a terminal",
         ));
     }
-    let mut client = Client::session(api_url(ctx)?);
+    let mut client = Client::session(api_url(ctx)?)?;
     let email = match email {
         Some(email) => email.trim().to_owned(),
         None => prompt::line("Operator email: ")?,

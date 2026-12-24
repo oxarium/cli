@@ -15,7 +15,7 @@ use crate::context::ProjectRef;
 use crate::deploy::create::{self, Notice};
 use crate::deploy::progress::{self, Follow, Followed};
 use crate::deploy::{config, docker, image};
-use crate::error::{Error, Exit, Result};
+use crate::error::{ClientCode, Error, Exit, Result};
 use crate::output::short_time;
 use crate::sanitize::display;
 
@@ -272,14 +272,24 @@ pub fn run(ctx: &Ctx, args: DeployArgs) -> Result<Exit> {
         request.insert("source".to_owned(), create::images_source(&dir, &loaded, &images)?);
         client.create_deployment(&env.id, &Value::Object(request), ctx.reason())?
     } else if args.build.is_some() {
-        let images = build_local(ctx, client, &project, &dir, &loaded, &args)?;
+        let images = build_local(ctx, client, &project, &dir, &loaded, &args, None)?;
         request.insert("source".to_owned(), create::images_source(&dir, &loaded, &images)?);
         client.create_deployment(&env.id, &Value::Object(request), ctx.reason())?
     } else {
-        create::upload(client, &env.id, &dir, request, ctx.reason(), |notice| match notice {
-            Notice::Info(text) => ctx.out.note(&text),
-            Notice::Warning(text) => ctx.out.warn(&text),
-        })?
+        let meta = client.meta()?.value;
+        match meta.registry_host.clone().filter(|_| !meta.has("builds")) {
+            // A server that builds nothing itself but has a registry (a self-hosted server): the
+            // images are built here and pushed there.
+            Some(registry) => {
+                let images = build_local(ctx, client, &project, &dir, &loaded, &args, Some(registry))?;
+                request.insert("source".to_owned(), create::images_source(&dir, &loaded, &images)?);
+                client.create_deployment(&env.id, &Value::Object(request), ctx.reason())?
+            }
+            None => create::upload_to(client, &meta, &env.id, &dir, request, ctx.reason(), |notice| match notice {
+                Notice::Info(text) => ctx.out.note(&text),
+                Notice::Warning(text) => ctx.out.warn(&text),
+            })?,
+        }
     };
     finish(ctx, client, create::without_upload(created), &args.wait)
 }
@@ -343,7 +353,8 @@ fn git_info(dir: &Path, args: &DeployArgs) -> Option<Value> {
 }
 
 /// Builds every service with docker, pushes to the instance's registry and
-/// returns the pinned images.
+/// returns the pinned images. `auto`: chosen without `--build local`, for the
+/// instance's registry it names.
 fn build_local(
     ctx: &Ctx,
     client: &Client,
@@ -351,9 +362,10 @@ fn build_local(
     dir: &Path,
     loaded: &config::Loaded,
     args: &DeployArgs,
+    auto: Option<String>,
 ) -> Result<docker::Images> {
     let builds = docker::plan(dir, &loaded.config.services())?;
-    let registry = match args.registry.clone().or_else(|| brand::env_value("REGISTRY")) {
+    let registry = match args.registry.clone().or_else(|| brand::env_value("REGISTRY")).or_else(|| auto.clone()) {
         Some(host) => host,
         None => client.meta()?.value.registry_host.ok_or_else(|| {
             Error::config(format!(
@@ -379,7 +391,7 @@ fn build_local(
             (repository, tag)
         })
         .collect();
-    // Fail before a long build when the token may not push.
+    // Fail before a long build when the token may not push, or the server has no room.
     if let Some((repository, _)) = tagged.first() {
         let path = repository.split_once('/').map_or(repository.as_str(), |(_, path)| path);
         client.check_registry_access(&registry, path).map_err(|e| {
@@ -387,9 +399,31 @@ fn build_local(
                 "forbidden",
                 "Pushing images needs a token with the deployments:write scope on this project.",
             )
+            .with_hint_for(
+                "disk_full",
+                "Free space on the server (`oxarium-install status` shows its disk); images that retention dropped \
+                 are removed at night. Running apps keep going.",
+            )
         })?;
     }
-    let docker = docker::Docker::connect(vec![token.clone()])?;
+    if auto.is_some() {
+        ctx.out
+            .note(&format!("This server builds nothing itself: building here with Docker and pushing to {registry}"));
+    }
+    let docker = docker::Docker::connect(vec![token.clone()]).map_err(|e| {
+        if auto.is_none() {
+            return e;
+        }
+        Error::client(
+            ClientCode::Config,
+            format!(
+                "this server builds nothing itself, so `{bin} deploy` builds here with Docker, and Docker is not \
+                 available ({e}). Install Docker (https://docs.docker.com/engine/install/), or deploy from GitHub \
+                 Actions with the action oxarium/cli/deploy-action, which builds on the runner",
+                bin = brand::BIN_NAME
+            ),
+        )
+    })?;
     let scratch = docker::Scratch::new()?;
     let outcome = (|| {
         for (build, (_, tag)) in builds.iter().zip(&tagged) {
