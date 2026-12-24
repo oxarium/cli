@@ -353,16 +353,66 @@ impl Client {
     /// Asks the registry token service for a push token, as docker will with
     /// the same credentials (user `oxa`, the API token). Only checks that the
     /// token may push to `repository`; the answer is not kept.
+    ///
+    /// Docker's protocol has no "no": a token that may not push gets `200` and
+    /// an answer that grants nothing, and docker says only "denied" once the
+    /// image is built. So the grants are read here: `403 forbidden` then.
     pub fn check_registry_access(&self, registry_host: &str, repository: &str) -> Result<()> {
         let scope = format!("repository:{repository}:pull,push");
         let query = query_string(&[("service", Some(registry_host)), ("scope", Some(&scope))]);
-        self.get_basic(&format!("/v1/registry/token{query}"), crate::brand::REGISTRY_USER).map(drop)
+        let answer = self.get_basic(&format!("/v1/registry/token{query}"), crate::brand::REGISTRY_USER)?;
+        let token = answer.body.as_ref().and_then(|b| b["token"].as_str()).unwrap_or_default();
+        if grants_push(token, repository) == Some(false) {
+            let refused = json!({
+                "type": "about:blank",
+                "title": "Forbidden",
+                "status": 403,
+                "code": "forbidden",
+                "detail": "This token may not push images to this project",
+            });
+            return Err(Error::from_response(403, Some(refused), None));
+        }
+        Ok(())
     }
+}
+
+/// Whether a registry token (a JWT) grants pushing to `repository`; `None`
+/// when it cannot be read. Checking its signature is the registry's business.
+fn grants_push(token: &str, repository: &str) -> Option<bool> {
+    use base64::Engine as _;
+    let payload = token.split('.').nth(1)?;
+    let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(payload).ok()?;
+    let claims: Value = serde_json::from_slice(&payload).ok()?;
+    let access = claims.get("access")?;
+    // No list at all (`null`): nothing is granted.
+    let granted = access.as_array().map(Vec::as_slice).unwrap_or_default();
+    Some(granted.iter().any(|g| {
+        g["name"] == repository && g["actions"].as_array().is_some_and(|a| a.iter().any(|action| action == "push"))
+    }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_registry_token_says_what_it_grants() {
+        use base64::Engine as _;
+        let token = |claims: Value| {
+            let part = |v: &str| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(v);
+            format!("{}.{}.{}", part("{}"), part(&claims.to_string()), part("signature"))
+        };
+        let web = |actions: Value| json!({"access": [{"type": "repository", "name": "k3x9/web", "actions": actions}]});
+        assert_eq!(grants_push(&token(web(json!(["pull", "push"]))), "k3x9/web"), Some(true));
+        assert_eq!(grants_push(&token(web(json!(["pull"]))), "k3x9/web"), Some(false));
+        assert_eq!(grants_push(&token(web(json!(["pull", "push"]))), "other/web"), Some(false));
+        assert_eq!(grants_push(&token(json!({"access": []})), "k3x9/web"), Some(false));
+        assert_eq!(grants_push(&token(json!({"access": null})), "k3x9/web"), Some(false));
+        // Not ours to judge: docker asks the registry itself.
+        assert_eq!(grants_push(&token(json!({"sub": "x"})), "k3x9/web"), None);
+        assert_eq!(grants_push("registry-jwt", "k3x9/web"), None);
+        assert_eq!(grants_push("", "k3x9/web"), None);
+    }
 
     #[test]
     fn runtime_update_bodies() {

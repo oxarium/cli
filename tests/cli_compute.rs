@@ -425,6 +425,29 @@ fn a_local_build_without_docker_says_what_to_do() {
     assert_eq!(mock.requests().len(), 4, "no deployment was created");
 }
 
+/// The token service answers `200` also to a token that may not push (docker's protocol): its answer
+/// grants nothing. Said before the build, with the scope that is missing, not as docker's "denied".
+#[test]
+fn a_token_that_may_not_push_is_told_before_the_build() {
+    use base64::Engine as _;
+    let part = |v: &str| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(v);
+    let nothing = format!("{}.{}.{}", part("{}"), part(r#"{"access":[],"sub":"token:x"}"#), part("signature"));
+    let meta =
+        json!({"version": "0.4.0", "features": ["compute", "registries"], "registry_host": "console.example.com"});
+    let mock = Mock::start(vec![
+        ok(environments()),
+        ok(meta),
+        ok(shop_project()),
+        ok(json!({"token": nothing, "expires_in": 300})),
+    ]);
+    let sb = mock.sandbox();
+    std::fs::write(sb.work().join("Dockerfile"), "FROM scratch\n").unwrap();
+    let out = sb.run(&with(&["deploy", "--no-wait"]), "");
+    assert_ne!(out.code, 0);
+    assert!(out.stderr.contains("may not push images") && out.stderr.contains("deployments:write"), "{}", out.stderr);
+    assert_eq!(mock.requests().len(), 4, "nothing built, nothing created");
+}
+
 /// A server whose disk is almost full refuses the push scope before anything is built.
 #[test]
 fn a_full_disk_stops_the_push_before_the_build() {

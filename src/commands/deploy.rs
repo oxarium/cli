@@ -397,7 +397,12 @@ fn build_local(
         client.check_registry_access(&registry, path).map_err(|e| {
             e.with_hint_for(
                 "forbidden",
-                "Pushing images needs a token with the deployments:write scope on this project.",
+                format!(
+                    "Deploying needs a token with the scope deployments:write for this project. Make one in the \
+                     console (Settings, API tokens), then run `{bin} login` again; `{bin} whoami` lists what this \
+                     one may do.",
+                    bin = brand::BIN_NAME
+                ),
             )
             .with_hint_for(
                 "disk_full",

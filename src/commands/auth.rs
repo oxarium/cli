@@ -16,6 +16,8 @@ use crate::sanitize::display;
 
 /// Longest token accepted from stdin (tokens are ~50 characters).
 const MAX_TOKEN_BYTES: usize = 4096;
+/// What `deploy` needs, and what most tokens are made for.
+const DEPLOY_SCOPE: &str = "deployments:write";
 
 pub fn login(ctx: &Ctx) -> Result<Exit> {
     let path = credentials::default_path()?;
@@ -60,6 +62,16 @@ pub fn login(ctx: &Ctx) -> Result<Exit> {
             workspaces.value.data.iter().map(|w| format!("{} ({})", display(&w.name), display(&w.role))).collect();
         ctx.out.success(&format!("Logged in to {api_url}: workspace {}", names.join(", ")));
         ctx.out.note(&format!("Token stored in {}", path.display()));
+        // Said here, not at the end of the first deploy. Best effort: the login itself is done.
+        if let Ok(Some(info)) = client.token_info()
+            && !info.value.token.scopes.iter().any(|s| s == DEPLOY_SCOPE)
+        {
+            ctx.out.warn(&format!(
+                "this token cannot deploy: it lacks the scope {DEPLOY_SCOPE}. For `{} deploy`, make one with it in the \
+                 console (Settings, API tokens)",
+                brand::BIN_NAME
+            ));
+        }
     }
     if brand::env_value("TOKEN").is_some() {
         ctx.out.warn(&format!("{} is set and takes precedence over the stored token", brand::env_var("TOKEN")));
