@@ -51,8 +51,8 @@ jobs:
           - { target: x86_64-unknown-linux-musl,  os: ubuntu-24.04,  ext: "" }
           # aarch64 Linux by cross-compiling (cargo-zigbuild), no arm runner needed:
           - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04,  ext: "", zig: true }
-          - { target: aarch64-apple-darwin,       os: macos-15,      ext: "", tag_only: true }
-          - { target: x86_64-apple-darwin,        os: macos-15,      ext: "", tag_only: true }
+          - { target: aarch64-apple-darwin,       os: macos-15-intel, ext: "", tag_only: true }
+          - { target: x86_64-apple-darwin,        os: macos-15-intel, ext: "", tag_only: true }
           - { target: x86_64-pc-windows-msvc,     os: windows-2025,  ext: ".exe", tag_only: true }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
