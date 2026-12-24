@@ -35,7 +35,9 @@ jobs:
     steps:
       - name: Skip the 10x/2x runners outside version tags
         if: matrix.tag_only && !startsWith(github.ref, 'refs/tags/v')
-        run: echo "tag-only target, skipped" && exit 0
+        # bash on every runner: PowerShell on Windows has no `exit` command after `&&`.
+        shell: bash
+        run: echo "tag-only target, skipped"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         if: ${{ !matrix.tag_only || startsWith(github.ref, 'refs/tags/v') }}
       - name: Toolchain
