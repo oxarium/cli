@@ -1170,6 +1170,9 @@ pub enum AttributesCmd {
         /// Who may write values [default: backend]
         #[arg(long, value_enum)]
         writable_by: Option<WritableBy>,
+        /// A project whose key (and users) may write it; repeatable [default: none]
+        #[arg(long = "writer", value_name = "PROJECT", requires = "workspace_wide")]
+        writers: Vec<String>,
         /// Put the value in the session token
         #[arg(long)]
         in_session: bool,
@@ -1180,7 +1183,7 @@ pub enum AttributesCmd {
         #[arg(long, value_name = "JSON")]
         rules: Option<String>,
     },
-    /// Change who writes, the session flag, the default or the rules of an attribute
+    /// Change who writes, which projects write, the session flag, the default or the rules of an attribute
     Update {
         /// Attribute name
         name: String,
@@ -1189,6 +1192,12 @@ pub enum AttributesCmd {
         workspace_wide: bool,
         #[arg(long, value_enum)]
         writable_by: Option<WritableBy>,
+        /// The projects that may write it, replacing the list; repeatable
+        #[arg(long = "writer", value_name = "PROJECT", requires = "workspace_wide", conflicts_with = "no_writers")]
+        writers: Vec<String>,
+        /// No project may write it any more (people in the console still can)
+        #[arg(long, requires = "workspace_wide")]
+        no_writers: bool,
         /// Put the value in the session token
         #[arg(long, conflicts_with = "not_in_session")]
         in_session: bool,
@@ -2135,6 +2144,20 @@ mod tests {
             &["attributes", "define", "plan", "--type", "enum", "--writable-by", "user", "--in-session"],
             &["attributes", "update", "plan", "--not-in-session", "--default", "null"],
             &["attributes", "rm", "plan", "-y"],
+            &[
+                "attributes",
+                "define",
+                "plan",
+                "--type",
+                "string",
+                "--workspace-wide",
+                "--writer",
+                "shop",
+                "--writer",
+                "blog",
+            ],
+            &["attributes", "update", "plan", "--workspace-wide", "--writer", "shop"],
+            &["attributes", "update", "plan", "--workspace-wide", "--no-writers"],
             &["auth", "show"],
             &["auth", "configure", "--enable-method", "email-code", "--smtp-port", "587", "--smtp-password"],
             &["auth", "project", "--add-redirect-uri", "https://a/cb", "--app-name", "Shop"],
@@ -2161,6 +2184,9 @@ mod tests {
         }
         for bad in [
             &["users", "set", "u"][..],
+            &["attributes", "define", "plan", "--type", "string", "--writer", "shop"],
+            &["attributes", "update", "plan", "--writer", "shop"],
+            &["attributes", "update", "plan", "--workspace-wide", "--writer", "shop", "--no-writers"],
             &["users", "list", "--value", "x"],
             &["ledger", "adjust", "credits", "u", "--reason", "x"],
             &["ledger", "adjust", "credits", "u", "--credit", "0"],

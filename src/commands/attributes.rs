@@ -34,6 +34,7 @@ pub fn run(ctx: &Ctx, cmd: AttributesCmd) -> Result<Exit> {
         AttributesCmd::List { workspace_wide } => {
             let id = scope_id(ctx, &session, workspace_wide)?;
             let list = client.attributes(scope(&id, workspace_wide))?;
+            let names = writer_names(ctx, &session, items(&list.raw))?;
             ctx.show(&list, |l| {
                 let rows: Vec<Vec<String>> = items(l)
                     .iter()
@@ -43,19 +44,26 @@ pub fn run(ctx: &Ctx, cmd: AttributesCmd) -> Result<Exit> {
                             value_text(&a["type"]),
                             value_text(&a["scope"]),
                             value_text(&a["writable_by"]),
+                            writers_text(&a["writers"], &names),
                             if a["include_in_session"] == true { "yes".into() } else { String::new() },
                             if a["default"].is_null() { String::new() } else { a["default"].to_string() },
                             short_time(a["created_at"].as_str().unwrap_or("")),
                         ]
                     })
                     .collect();
-                ctx.out.table(&["name", "type", "scope", "writable by", "in session", "default", "created"], &rows);
+                ctx.out.table(
+                    &["name", "type", "scope", "writable by", "writers", "in session", "default", "created"],
+                    &rows,
+                );
             });
         }
-        AttributesCmd::Define { name, kind, workspace_wide, writable_by, in_session, default, rules } => {
+        AttributesCmd::Define { name, kind, workspace_wide, writable_by, writers, in_session, default, rules } => {
             let mut body = json!({ "name": name, "type": kind.as_str() });
             if let Some(w) = writable_by {
                 body["writable_by"] = json!(w.as_str());
+            }
+            if !writers.is_empty() {
+                body["writers"] = json!(writer_ids(ctx, &session, &writers)?);
             }
             if in_session {
                 body["include_in_session"] = json!(true);
@@ -77,10 +85,23 @@ pub fn run(ctx: &Ctx, cmd: AttributesCmd) -> Result<Exit> {
                 ));
             });
         }
-        AttributesCmd::Update { name, workspace_wide, writable_by, in_session, not_in_session, default, rules } => {
+        AttributesCmd::Update {
+            name,
+            workspace_wide,
+            writable_by,
+            writers,
+            no_writers,
+            in_session,
+            not_in_session,
+            default,
+            rules,
+        } => {
             let mut body = Map::new();
             if let Some(w) = writable_by {
                 body.insert("writable_by".into(), json!(w.as_str()));
+            }
+            if no_writers || !writers.is_empty() {
+                body.insert("writers".into(), json!(writer_ids(ctx, &session, &writers)?));
             }
             if in_session || not_in_session {
                 body.insert("include_in_session".into(), json!(in_session));
@@ -93,7 +114,8 @@ pub fn run(ctx: &Ctx, cmd: AttributesCmd) -> Result<Exit> {
             }
             if body.is_empty() {
                 return Err(Error::usage(
-                    "nothing to change: pass --writable-by, --in-session, --not-in-session, --default or --rules",
+                    "nothing to change: pass --writable-by, --writer, --no-writers, --in-session, --not-in-session, \
+                     --default or --rules",
                 ));
             }
             let (id, _) = find(ctx, &session, &name, workspace_wide)?;
@@ -132,6 +154,47 @@ fn scope_id(ctx: &Ctx, session: &Session, workspace_wide: bool) -> Result<String
     } else {
         resolver.project(ctx.global.project.as_deref(), ctx.global.workspace.as_deref())?.id
     })
+}
+
+/// The ids of the projects `--writer` names (id, slug or name), in order.
+fn writer_ids(ctx: &Ctx, session: &Session, writers: &[String]) -> Result<Vec<String>> {
+    let resolver = session.resolver();
+    let mut ids = Vec::with_capacity(writers.len());
+    for writer in writers {
+        let id = resolver.project(Some(writer), ctx.global.workspace.as_deref())?.id;
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    Ok(ids)
+}
+
+/// Project ids to slugs, looked up only when a listed attribute names writers.
+fn writer_names(ctx: &Ctx, session: &Session, attributes: &[Value]) -> Result<Vec<(String, String)>> {
+    let named = attributes.iter().any(|a| a["writers"].as_array().is_some_and(|w| !w.is_empty()));
+    if !named || ctx.out.is_json() {
+        return Ok(Vec::new());
+    }
+    let resolver = session.resolver();
+    let ws = resolver.workspace(ctx.global.workspace.as_deref())?;
+    Ok(resolver.projects(&ws)?.into_iter().map(|p| (p.id, p.slug)).collect())
+}
+
+/// `writers` for the table: the projects' slugs (their id when unknown), `none`, or empty for a project's own.
+fn writers_text(writers: &Value, names: &[(String, String)]) -> String {
+    let Some(list) = writers.as_array() else { return String::new() };
+    if list.is_empty() {
+        return "none".into();
+    }
+    let shown: Vec<String> = list
+        .iter()
+        .map(|w| {
+            let id = value_text(w);
+            let slug = names.iter().find(|(pid, _)| *pid == id).map(|(_, slug)| slug.clone());
+            display(&slug.unwrap_or(id))
+        })
+        .collect();
+    shown.join(", ")
 }
 
 fn items(list: &Value) -> &[Value] {

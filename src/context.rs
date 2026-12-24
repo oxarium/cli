@@ -75,10 +75,13 @@ impl<'a> Resolver<'a> {
 
     /// Looks a project up by slug, then by exact name.
     pub fn find_project(&self, ws: &WorkspaceRef, selector: &str) -> Result<Project> {
+        pick_project(self.projects(ws)?, selector, ws.slug.as_deref().unwrap_or(&ws.id))
+    }
+
+    /// Every project of the workspace.
+    pub fn projects(&self, ws: &WorkspaceRef) -> Result<Vec<Project>> {
         let all = PageRequest { all: true, ..Default::default() };
-        let projects =
-            collect_pages(&all, |limit, cursor| self.client.projects_page(&ws.id, limit, cursor))?.value.data;
-        pick_project(projects, selector, ws.slug.as_deref().unwrap_or(&ws.id))
+        Ok(collect_pages(&all, |limit, cursor| self.client.projects_page(&ws.id, limit, cursor))?.value.data)
     }
 
     /// The selected environment of `project` (falls back to the link's default).
