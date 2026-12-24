@@ -1,8 +1,9 @@
 # Release builds (owner decision 2026-12-14: release binaries come from GitHub Actions only).
 # `oxa` runs on users' machines: a matrix of targets, published as release assets only.
 # - workflow_dispatch: Linux targets only, uploaded as artifacts. Publishes nothing.
-# - tag v*: also macOS and Windows (10x/2x minutes on a private repo), and a release
-#   (pre-release while 0.x).
+# - tag v*: also macOS and Windows (10x/2x minutes on a private repo), and a release with
+#   install.sh, which installs that version. A version with a suffix (v0.1.0-rc.1) is a pre-release:
+#   releases/latest, which the documented one-line install follows, keeps the last plain version.
 # Native code: aws-lc-sys needs cmake and a C compiler; zstd-sys a C compiler.
 # Actions are pinned by commit SHA; only GITHUB_TOKEN is used.
 name: release
@@ -19,7 +20,30 @@ env:
   RUST_VERSION: "1.100.1"
 
 jobs:
+  version:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: The tag's version is the one install.sh installs
+        id: v
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            v="${GITHUB_REF_NAME#v}"
+            grep -qx "VERSION=$v" install.sh ||
+              { echo "::error::install.sh installs $(sed -n 's/^VERSION=//p' install.sh), the tag is $GITHUB_REF_NAME"; exit 1; }
+          else
+            v="0.0.0-edge.${GITHUB_SHA::7}"
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: version
+    env:
+      OXA_RELEASE_VERSION: ${{ needs.version.outputs.version }}   # what `oxa --version` says
     strategy:
       fail-fast: false
       matrix:
@@ -65,7 +89,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          v="${GITHUB_REF_NAME#v}"; [[ "$GITHUB_REF" == refs/tags/v* ]] || v="0.0.0-edge.${GITHUB_SHA::7}"
+          v="$OXA_RELEASE_VERSION"
           mkdir -p dist
           cp "target/${{ matrix.target }}/release/oxa${{ matrix.ext }}" "dist/oxa-$v-${{ matrix.target }}${{ matrix.ext }}"
           # Licence notices of what this target's binary links, from Cargo.lock (one file per
@@ -86,10 +110,21 @@ jobs:
     permissions:
       contents: write   # the release
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with: { path: dist, merge-multiple: true }
-      - run: cd dist && sha256sum oxa-* THIRD-PARTY-NOTICES-* LICENSE > SHA256SUMS
+      - run: install -m 0755 install.sh dist/ && cd dist && sha256sum oxa-* install.sh THIRD-PARTY-NOTICES-* LICENSE > SHA256SUMS
       - env: { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
         run: |
-          pre=""; [[ "$GITHUB_REF_NAME" == v0.* ]] && pre=--prerelease
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag $pre --title "$GITHUB_REF_NAME" dist/*
+          set -euo pipefail
+          kind=--latest; [[ "$GITHUB_REF_NAME" == *-* ]] && kind="--prerelease --latest=false"
+          {
+            echo '```sh'
+            echo "curl -fsSL https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/install.sh | sh"
+            echo '```'
+            echo
+            echo "Linux and macOS, on x86-64 and ARM. For Windows take \`oxa-${GITHUB_REF_NAME#v}-x86_64-pc-windows-msvc.exe\`."
+          } > notes.md
+          # shellcheck disable=SC2086
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag $kind --title "$GITHUB_REF_NAME" \
+            --notes-file notes.md dist/*

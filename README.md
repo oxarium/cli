@@ -14,13 +14,23 @@ Using Oxarium? Start at **[oxarium/oxarium](https://github.com/oxarium/oxarium)*
 
 ## Install
 
+On Linux and macOS, from the first release on:
+
+```sh
+curl -fsSL https://github.com/oxarium/cli/releases/latest/download/install.sh | sh
+```
+
+It puts `oxa` into `~/.local/bin` (`OXA_INSTALL_DIR` for another directory) after checking it against the
+release's `SHA256SUMS`. For Windows take the `.exe` from the
+[releases](https://github.com/oxarium/cli/releases). `oxa` is one file without runtime dependencies (rustls with
+the Mozilla roots built in). `oxa --help` lists the commands.
+
+From source:
+
 ```sh
 cargo build --release              # target/release/oxa
 scripts/build-static.sh            # static Linux binary (musl, in Docker): target/static/oxa
 ```
-
-The binary has no runtime dependencies (rustls with the Mozilla roots built in). `oxa --help`
-lists the commands.
 
 ## Develop and test
 
