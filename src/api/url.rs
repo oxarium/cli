@@ -8,7 +8,7 @@ use crate::error::{Error, Result};
 pub struct ApiUrl(String);
 
 impl ApiUrl {
-    /// Accepts `https://host[:port][/prefix]`. Plain `http://` is accepted only
+    /// Accepts `https://host[:port][/prefix][/v1]`. Plain `http://` is accepted only
     /// for loopback hosts (local development), unless `OXA_ALLOW_INSECURE_HTTP=1`,
     /// so a bearer token is never sent in clear text by accident.
     pub fn parse(input: &str) -> Result<Self> {
@@ -44,8 +44,10 @@ impl ApiUrl {
                 brand::env_var("ALLOW_INSECURE_HTTP")
             )));
         }
-        let base = format!("{scheme}://{authority}{}", path.trim_end_matches('/'));
-        Ok(Self(base))
+        // The console shows the API's address with its version, which every request here adds itself.
+        let path = path.trim_end_matches('/');
+        let path = path.strip_suffix("/v1").unwrap_or(path);
+        Ok(Self(format!("{scheme}://{authority}{path}")))
     }
 
     pub fn as_str(&self) -> &str {
@@ -176,6 +178,14 @@ mod tests {
         assert_eq!(
             ApiUrl::parse_with(" HTTPS://api.example.com:8443/base/ ", false).map(|u| u.0).ok().as_deref(),
             Some("https://api.example.com:8443/base")
+        );
+        // As the console's page of API tokens shows it.
+        for shown in ["https://203.0.113.5/v1", "https://203.0.113.5/v1/"] {
+            assert_eq!(ApiUrl::parse_with(shown, false).unwrap().as_str(), "https://203.0.113.5");
+        }
+        assert_eq!(
+            ApiUrl::parse_with("https://a.example.com/v11", false).unwrap().as_str(),
+            "https://a.example.com/v11"
         );
     }
 
