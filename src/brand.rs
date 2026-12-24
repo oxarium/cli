@@ -42,9 +42,16 @@ pub fn env_value(name: &str) -> Option<String> {
     std::env::var(env_var(name)).ok().filter(|v| !v.trim().is_empty())
 }
 
+/// This build's version: a release has its tag's (`0.1.0-rc.1`, set by the release workflow), any other
+/// build the package's.
+pub const VERSION: &str = match option_env!("OXA_RELEASE_VERSION") {
+    Some(tag) => tag,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
 /// `User-Agent` header: `oxa-cli/<version>`.
 pub fn user_agent() -> String {
-    format!("{BIN_NAME}-cli/{}", env!("CARGO_PKG_VERSION"))
+    format!("{BIN_NAME}-cli/{VERSION}")
 }
 
 #[cfg(test)]
@@ -54,6 +61,6 @@ mod tests {
     #[test]
     fn names_derive_from_constants() {
         assert_eq!(env_var("TOKEN"), "OXA_TOKEN");
-        assert_eq!(user_agent(), format!("oxa-cli/{}", env!("CARGO_PKG_VERSION")));
+        assert_eq!(user_agent(), format!("oxa-cli/{VERSION}"));
     }
 }

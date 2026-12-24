@@ -55,7 +55,7 @@ install() {
   : > "$tmp/curl.log"
   env -i PATH="$tmp/bin:/usr/bin:/bin" HOME="$tmp/home" STUB="$tmp" "$@" sh < "$root/install.sh" > "$tmp/log" 2>&1
 }
-fresh() { rm -rf "$tmp/home"; mkdir "$tmp/home"; }
+fresh() { rm -rf "${tmp:?}/home"; mkdir "$tmp/home"; }
 only_oxa() { [ "$(find "$tmp/home/.local/bin" -mindepth 1 | sed 's|.*/||')" = oxa ]; }
 empty() { [ -z "$(find "$tmp/home" -name '*oxa*')" ]; }
 fetched() { grep -q -- "$1\$" "$tmp/curl.log"; }
@@ -102,9 +102,9 @@ check "a script that arrives in part does nothing" empty
 # The deploy action, as GitHub runs it: with the release of its own version. It builds with Docker, so it is
 # for Linux runners.
 case "$OSTYPE" in linux*) ;; *) exit $failed ;; esac
-rm -rf "$tmp/releases/v9.9.9"; release 9.9.9
+rm -rf "${tmp:?}/releases/v9.9.9"; release 9.9.9
 action() { # NAME=VALUE...
-  : > "$tmp/output"; rm -rf "$tmp/runner" "$tmp/deploy.args" "$tmp/delete.args"; mkdir "$tmp/runner"
+  : > "$tmp/output"; rm -rf "${tmp:?}/runner" "$tmp/deploy.args" "$tmp/delete.args"; mkdir "$tmp/runner"
   env -i PATH="$tmp/bin:/usr/bin:/bin" HOME="$tmp/home" STUB="$tmp" RUNNER_TEMP="$tmp/runner" GITHUB_OUTPUT="$tmp/output" \
     ACTION_PATH="$root/deploy-action" OXA_API_URL=https://console.example.com OXA_TOKEN=oxt_test INPUT_PROJECT=shop \
     INPUT_COMMENT=false GITHUB_REPOSITORY=you/shop GITHUB_REF_NAME=main EVENT_NAME=push "$@" \

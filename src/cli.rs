@@ -19,7 +19,7 @@ NO_COLOR disables colors.";
 #[derive(Debug, Parser)]
 #[command(
     name = brand::BIN_NAME,
-    version,
+    version = brand::VERSION,
     about = "Operate Oxarium from a terminal or an AI agent",
     after_help = AFTER_HELP,
     propagate_version = true,
