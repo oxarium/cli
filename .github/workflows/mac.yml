@@ -1,0 +1,26 @@
+name: mac
+# Both macOS builds on an Intel runner (Apple's SDK compiles for both), when the arm64 ones are short.
+on:
+  push:
+    branches: ["ci/mac-intel"]
+permissions:
+  contents: read
+env:
+  RUST_VERSION: "1.100.1"
+jobs:
+  build:
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: |
+          set -euo pipefail
+          rustup toolchain install "$RUST_VERSION" --profile minimal --target aarch64-apple-darwin,x86_64-apple-darwin
+          rustup default "$RUST_VERSION"
+          for t in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build --release --locked --target "$t" --bin oxa
+            file "target/$t/release/oxa"
+            codesign -dv "target/$t/release/oxa" 2>&1 | head -5 || true
+            otool -L "target/$t/release/oxa"
+          done
+          target/x86_64-apple-darwin/release/oxa --version
