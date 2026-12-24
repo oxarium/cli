@@ -31,12 +31,18 @@ inputs:
     description: Registry host of the instance (only when the instance does not announce it)
     required: false
     default: ''
+  oxa-version:
+    description: >
+      Version of oxa to take from the releases of oxarium/cli. Empty: the oxa on the runner's PATH when
+      there is one, else the version this action was released with
+    required: false
+    default: ''
   oxa-path:
-    description: Path of an oxa binary already on the runner; otherwise oxa-download-url is used
+    description: Path of an oxa binary already on the runner, instead of a release
     required: false
     default: ''
   oxa-download-url:
-    description: URL of the static oxa binary for the runner (Linux x86-64). Required unless oxa-path is set or oxa is on PATH
+    description: URL of an oxa binary for the runner, for example on a mirror of yours, instead of a release
     required: false
     default: ''
   oxa-sha256:
@@ -83,6 +89,7 @@ runs:
         INPUT_WORKSPACE: ${{ inputs.workspace }}
         INPUT_DIRECTORY: ${{ inputs.directory }}
         INPUT_ENVIRONMENT: ${{ inputs.environment }}
+        INPUT_OXA_VERSION: ${{ inputs.oxa-version }}
         INPUT_OXA_PATH: ${{ inputs.oxa-path }}
         INPUT_OXA_DOWNLOAD_URL: ${{ inputs.oxa-download-url }}
         INPUT_OXA_SHA256: ${{ inputs.oxa-sha256 }}

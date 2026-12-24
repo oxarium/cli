@@ -37,10 +37,14 @@ install_oxa() {
       || fail "the downloaded oxa does not match oxa-sha256"
     chmod 0755 "$dir/oxa"
     OXA="$dir/oxa"
-  elif command -v oxa >/dev/null 2>&1; then
+  elif [[ -z "${INPUT_OXA_VERSION:-}" ]] && command -v oxa >/dev/null 2>&1; then
     OXA="$(command -v oxa)"
   else
-    fail "oxa is not on the runner: set oxa-download-url and oxa-sha256, or oxa-path"
+    # install.sh of the same commit names the version and checks it against the release's SHA256SUMS.
+    local dir="${RUNNER_TEMP:-/tmp}/oxa-bin"
+    OXA_INSTALL_DIR="$dir" OXA_VERSION="${INPUT_OXA_VERSION:-}" sh "$ACTION_PATH/../install.sh" \
+      || fail "oxa could not be installed: set oxa-version, oxa-path or oxa-download-url with oxa-sha256"
+    OXA="$dir/oxa"
   fi
   log "using $("$OXA" --version)"
 }
