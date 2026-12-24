@@ -7,20 +7,20 @@ project, deploy, follow logs, manage databases (with a local tunnel), domains, v
 imports. `oxa mcp` offers the same operations to MCP clients such as Claude Code and Cursor. It uses
 the same public API as the dashboard, with an API token. `deploy-action/` is the GitHub Action.
 
-**Status:** early development, version 0.1, with no release yet. APIs, configuration and the
+**Status:** early development, with a trial release, v0.1.0-rc.2. APIs, configuration and the
 self-host layout may still change before 1.0.
 
 Using Oxarium? Start at **[oxarium/oxarium](https://github.com/oxarium/oxarium)**: installation, documentation and issues.
 
 ## Install
 
-On Linux and macOS, from the first release on:
+On Linux and macOS:
 
 ```sh
-curl -fsSL https://github.com/oxarium/cli/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/oxarium/cli/releases/download/v0.1.0-rc.2/install.sh | sh
 ```
 
-It puts `oxa` into `~/.local/bin` (`OXA_INSTALL_DIR` for another directory) after checking it against the
+(From 0.1.0 on, `latest/download` in place of `download/v0.1.0-rc.2`.) It puts `oxa` into `~/.local/bin` (`OXA_INSTALL_DIR` for another directory) after checking it against the
 release's `SHA256SUMS`. For Windows take the `.exe` from the
 [releases](https://github.com/oxarium/cli/releases). `oxa` is one file without runtime dependencies (rustls with
 the Mozilla roots built in). `oxa --help` lists the commands.
