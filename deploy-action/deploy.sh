@@ -86,9 +86,10 @@ deploy() {
   # stdout is the final deployment as JSON; progress and docker output go to the log.
   "$OXA" --json "${args[@]}" "${target[@]}" >"$result" || code=$?
 
-  local id approval environment url=""
+  local id approval approval_url environment url=""
   id="$(jq -r '.id // empty' "$result" 2>/dev/null || true)"
   approval="$(jq -r '.approval_id // empty' "$result" 2>/dev/null || true)"
+  approval_url="$(jq -r '.approval_url // empty' "$result" 2>/dev/null || true)"
   environment="$(jq -r '.environment_id // empty' "$result" 2>/dev/null || true)"
   output deployment-id "$id"
   case "$code" in
@@ -105,8 +106,9 @@ deploy() {
     10)
       output status held
       output approval-id "$approval"
-      summary "The deployment to $where is built and waits for approval in Oxarium" "" "$approval"
-      comment "The deployment to $where is built and waits for approval in Oxarium" "" "$approval"
+      output approval-url "$approval_url"
+      summary "The deployment to $where is built and waits for approval in Oxarium" "" "$approval" "$approval_url"
+      comment "The deployment to $where is built and waits for approval in Oxarium" "" "$approval" "$approval_url"
       ;;
     *)
       failed_because "$result" "$where"
@@ -126,22 +128,24 @@ failed_because() { # deployment.json where
   summary "The deployment to $2 did not become ready: ${why:0:600}" "" ""
 }
 
-summary() {
+summary() { # text url approval-id approval-url
   [[ -n "${GITHUB_STEP_SUMMARY:-}" ]] || return 0
   {
     printf '### Oxarium\n\n%s\n\n' "$1"
     [[ -z "$2" ]] || printf 'URL: %s\n' "$2"
     [[ -z "$3" ]] || printf 'Approval: `%s`\n' "$3"
+    [[ -z "${4:-}" ]] || printf '\nApprove at: %s\n' "$4"
   } >>"$GITHUB_STEP_SUMMARY"
 }
 
 # One comment per pull request, updated on every push.
-comment() {
+comment() { # as summary
   [[ "$EVENT_NAME" == pull_request* && "${INPUT_COMMENT:-true}" == true && -n "${PR_NUMBER:-}" ]] || return 0
   local marker='<!-- oxarium-deploy -->' body existing
   body="$(printf '%s\n**Oxarium** %s\n' "$marker" "$1")"
   [[ -z "$2" ]] || body+="$(printf '\n\n%s' "$2")"
   [[ -z "$3" ]] || body+="$(printf '\n\nApproval id: `%s`' "$3")"
+  [[ -z "${4:-}" ]] || body+="$(printf '\n\nApprove at: %s' "$4")"
   [[ -z "${PR_SHA:-}" ]] || body+="$(printf '\n\nCommit %s' "${PR_SHA:0:12}")"
   if ! existing="$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" --paginate \
     --jq "[.[] | select(.body | startswith(\"$marker\"))][0].id // empty" 2>/dev/null)"; then

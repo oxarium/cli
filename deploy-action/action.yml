@@ -71,6 +71,9 @@ outputs:
   approval-id:
     description: Id of the approval when the status is held
     value: ${{ steps.deploy.outputs.approval-id }}
+  approval-url:
+    description: The console's page where an owner or admin decides, when the status is held (empty on a server that does not say it)
+    value: ${{ steps.deploy.outputs.approval-url }}
   url:
     description: Public URL of the web service (or of the first public service)
     value: ${{ steps.deploy.outputs.url }}

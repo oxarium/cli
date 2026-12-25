@@ -36,7 +36,7 @@ release() { # version
 case "\$*" in
   --version) echo "oxa $1" ;;
   *"services list"*) echo '{"data":[{"service_name":"api","url":"https://api.example.com"},{"service_name":"web","url":"https://web.example.com"}]}' ;;
-  *deploy*) echo "\$*" > "\$STUB/deploy.args"; echo '{"id":"dep_1","approval_id":"apr_1","environment_id":"env_1"}'; exit "\${STUB_EXIT:-0}" ;;
+  *deploy*) echo "\$*" > "\$STUB/deploy.args"; echo '{"id":"dep_1","approval_id":"apr_1","approval_url":"https://console.example.com/w/you/approvals","environment_id":"env_1"}'; exit "\${STUB_EXIT:-0}" ;;
   *"envs delete"*) echo "\$*" > "\$STUB/delete.args" ;;
 esac
 STUB
@@ -104,9 +104,9 @@ check "a script that arrives in part does nothing" empty
 case "$OSTYPE" in linux*) ;; *) exit $failed ;; esac
 rm -rf "${tmp:?}/releases/v9.9.9"; release 9.9.9
 action() { # NAME=VALUE...
-  : > "$tmp/output"; rm -rf "${tmp:?}/runner" "$tmp/deploy.args" "$tmp/delete.args"; mkdir "$tmp/runner"
+  : > "$tmp/output"; : > "$tmp/summary"; rm -rf "${tmp:?}/runner" "$tmp/deploy.args" "$tmp/delete.args"; mkdir "$tmp/runner"
   env -i PATH="$tmp/bin:/usr/bin:/bin" HOME="$tmp/home" STUB="$tmp" RUNNER_TEMP="$tmp/runner" GITHUB_OUTPUT="$tmp/output" \
-    ACTION_PATH="$root/deploy-action" OXA_API_URL=https://console.example.com OXA_TOKEN=oxt_test INPUT_PROJECT=shop \
+    GITHUB_STEP_SUMMARY="$tmp/summary" ACTION_PATH="$root/deploy-action" OXA_API_URL=https://console.example.com OXA_TOKEN=oxt_test INPUT_PROJECT=shop \
     INPUT_COMMENT=false GITHUB_REPOSITORY=you/shop GITHUB_REF_NAME=main EVENT_NAME=push "$@" \
     bash "$root/deploy-action/deploy.sh" > "$tmp/log" 2>&1
 }
@@ -119,6 +119,8 @@ action INPUT_OXA_VERSION=9.9.9 || bad "the action with oxa-version"
 check "oxa-version" grep -q "using oxa 9.9.9" "$tmp/log"
 action STUB_EXIT=10 || bad "held for approval is no failure"
 check "held for approval" grep -qx "status=held" "$tmp/output"
+check "with the page where it is approved" grep -qx "approval-url=https://console.example.com/w/you/approvals" "$tmp/output"
+check "also in the run's summary" grep -q "Approve at: https://console.example.com/w/you/approvals" "$tmp/summary"
 if action STUB_EXIT=1; then bad "a failed deployment fails the step"; else ok "a failed deployment fails the step"; fi
 action EVENT_NAME=pull_request PR_BRANCH=feature/a PR_NUMBER=7 PR_HEAD_REPO=you/shop || bad "a pull request"
 check "a pull request goes to its preview" grep -q -- "--preview feature/a" "$tmp/deploy.args"
