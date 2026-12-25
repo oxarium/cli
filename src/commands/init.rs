@@ -36,8 +36,8 @@ pub fn run(ctx: &Ctx, args: &InitArgs) -> Result<Exit> {
             bin = brand::BIN_NAME
         ));
         ctx.out.note(
-            "Sign-in and checkout work once sign-in is on for the project and it sells a product \
-             `pro_monthly` that grants `pro` (dashboard: Auth, Billing).",
+            "Sign-in and checkout work on a server of 0.1.0-rc.4 or newer, once sign-in is on for the project and it \
+             sells a product `pro_monthly` that grants `pro` (dashboard: Auth, Billing).",
         );
     }
     Ok(Exit::Ok)

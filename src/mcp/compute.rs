@@ -381,14 +381,18 @@ impl Backend {
             request.insert("preview".to_owned(), json!({ "branch": branch }));
             request.insert("git".to_owned(), json!({ "branch": branch }));
         }
-        let mut notices = Vec::new();
+        let project_files = match &dir {
+            Some(dir) => Some((dir, config::load(dir)?)),
+            None => None,
+        };
+        let mut notices: Vec<String> =
+            project_files.iter().filter_map(|(dir, loaded)| create::sdk_warning(client, dir, loaded)).collect();
         let created = match images {
             Some(images) => {
-                let source = match &dir {
-                    Some(dir) => {
-                        let loaded = config::load(dir)?;
-                        create::check_services(&loaded, &images)?;
-                        create::images_source(dir, &loaded, &images)?
+                let source = match &project_files {
+                    Some((dir, loaded)) => {
+                        create::check_services(loaded, &images)?;
+                        create::images_source(dir, loaded, &images)?
                     }
                     None => json!({ "type": "images", "images": images }),
                 };
@@ -401,7 +405,6 @@ impl Backend {
                         "no directory to upload: pass `directory`, or `images` for images built elsewhere",
                     ));
                 };
-                config::load(dir)?;
                 create::upload(client, &env.id, dir, request, args.reason.as_deref(), |notice| {
                     notices.push(match notice {
                         Notice::Info(text) | Notice::Warning(text) => text,

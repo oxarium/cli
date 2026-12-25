@@ -267,6 +267,9 @@ pub fn run(ctx: &Ctx, args: DeployArgs) -> Result<Exit> {
         };
         ctx.out.note(&format!("Deploying {} to {to}", dir.display()));
     }
+    if let Some(warning) = create::sdk_warning(client, &dir, &loaded) {
+        ctx.out.warn(&warning);
+    }
 
     let created = if !images.is_empty() {
         request.insert("source".to_owned(), create::images_source(&dir, &loaded, &images)?);

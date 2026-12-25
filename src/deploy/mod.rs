@@ -9,6 +9,7 @@
 //! - `detect`: which builder a service directory needs (DP-03)
 //! - `docker`: `--build local` through the Docker CLI
 //! - `progress`: following a deployment, its plan and its exit code
+//! - `sdk`: the SDK a starter template carries
 //! - `sse`: Server-Sent Events of the live log tail
 
 pub mod archive;
@@ -19,6 +20,7 @@ pub mod docker;
 pub mod image;
 pub mod migrations;
 pub mod progress;
+pub mod sdk;
 pub mod sse;
 
 use std::path::{Component, Path};

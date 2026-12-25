@@ -79,6 +79,11 @@ fn runtime(id: &str, name: &str, kind: &str) -> Value {
            "next_run_at": null, "last_run": null})
 }
 
+/// Every build of 0.1.0 answers the same version: `features` says what the server can do.
+fn meta(features: &[&str]) -> Reply {
+    ok(json!({"version": "0.1.0", "setup_required": false, "registry_host": null, "features": features}))
+}
+
 fn services() -> Reply {
     ok(json!({"data": [runtime(SERVICE, "web", "web"), runtime(CRON, "nightly", "cron")]}))
 }
@@ -201,6 +206,23 @@ fn deploy_to_production_waits_for_approval_with_exit_10() {
     out.expect(10);
     assert_eq!(out.json()["status"], "awaiting_approval");
     assert_eq!(out.json()["approval_id"], APPROVAL);
+}
+
+/// The deployment succeeds on an older server, but nobody can sign in to the app: said before it goes there.
+#[test]
+fn deploy_warns_when_the_server_is_too_old_for_the_apps_sdk() {
+    let spec = format!("web={}", image());
+    for (features, warned) in [(&["auth"][..], true), (&["auth", "auth_accounts"][..], false), (&[][..], false)] {
+        let mock = Mock::start(vec![ok(environments()), meta(features), created(deployment(12, "queued", json!({})))]);
+        let sb = mock.sandbox();
+        sb.run(&["init", "--template", "nextjs"], "").expect(0);
+        let out = sb.run(&with(&["deploy", "--image", &spec, "--no-wait"]), "");
+        out.expect(0);
+        assert_eq!(out.stderr.contains("older than 0.1.0-rc.4"), warned, "{features:?}: {}", out.stderr);
+        let reqs = mock.requests();
+        assert!(reqs[1].line.starts_with("GET /v1/meta ") && reqs[2].line.starts_with("POST "), "{reqs:?}");
+        assert_eq!(reqs.len(), 3);
+    }
 }
 
 #[test]

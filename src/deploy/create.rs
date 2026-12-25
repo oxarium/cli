@@ -5,7 +5,7 @@ use std::path::Path;
 
 use serde_json::{Map, Value, json};
 
-use super::{archive, config, docker, migrations};
+use super::{archive, config, docker, migrations, sdk};
 use crate::api::models::{Deployment, DeploymentCreated, Meta};
 use crate::api::{Client, Json};
 use crate::brand;
@@ -33,6 +33,18 @@ pub fn check_services(loaded: &config::Loaded, images: &docker::Images) -> Resul
         ))),
         None => Ok(()),
     }
+}
+
+/// What to say before an app goes to a server that is too old for the SDK it carries: the deployment succeeds there,
+/// and only the app's log would tell why nobody can sign in.
+pub fn sdk_warning(client: &Client, dir: &Path, loaded: &config::Loaded) -> Option<String> {
+    let version = sdk::at_project_address(dir, &loaded.config.services())?;
+    client.meta().ok().filter(|meta| meta.value.sign_in_before_rc4())?;
+    Some(format!(
+        "this server is older than 0.1.0-rc.4, which the app's @oxarium/sdk {} needs: nobody can sign in to the app \
+         until the server is updated",
+        display(&version)
+    ))
 }
 
 /// `source` of an `images` deployment: the images, `oxarium.toml` as it is,
