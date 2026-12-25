@@ -110,6 +110,9 @@ pub enum Command {
     Billing(BillingCmd),
     /// Web analytics of the project (with sign-ups and revenue), or the workspace summary
     Analytics(AnalyticsArgs),
+    /// The project's Data API (/rest/v1): state, address, key and findings; a change waits for an admin
+    #[command(name = "data-api", subcommand)]
+    DataApi(DataApiCmd),
     /// Managed Postgres: one database per environment
     #[command(visible_aliases = ["database", "databases"])]
     Db(DbArgs),
@@ -1367,6 +1370,59 @@ fn parse_smtp_port(s: &str) -> Result<u16, String> {
     match s.parse::<u16>() {
         Ok(port @ (465 | 587 | 2525)) => Ok(port),
         _ => Err("expected 465, 587 or 2525".to_owned()),
+    }
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DataApiCmd {
+    /// State, address and key, and what the advisor finds in the environment [default: production]
+    #[command(visible_alias = "get")]
+    Show,
+    /// What visitors and signed-in users reach in the environment; while it is off, what switching it on opens
+    Objects,
+    /// Ask to switch it on, in every environment (waits for an admin)
+    Enable(DataApiSettingArgs),
+    /// Ask to switch it off: every app that calls it stops (waits for an admin)
+    Disable,
+    /// Ask for other settings; everything not given is kept (waits for an admin)
+    Configure(DataApiSettingArgs),
+}
+
+#[derive(Debug, Default, Args)]
+pub struct DataApiSettingArgs {
+    /// Exposed schema (repeatable; give all of them, the first answers when a request names none)
+    #[arg(long, value_name = "NAME")]
+    pub schema: Vec<String>,
+    /// Whether the app's own server (DATABASE_URL) skips row level security; false where RLS keeps its customers apart
+    #[arg(long, value_name = "true|false")]
+    pub server_bypasses_rls: Option<bool>,
+    /// Row level security at once for tables made by SQL and migrations
+    #[arg(long, value_name = "true|false")]
+    pub auto_rls: Option<bool>,
+    /// Rows an answer has at most
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=10_000))]
+    pub max_rows: Option<u32>,
+    /// Whether callers who are not signed in may ask for exact counts
+    #[arg(long, value_name = "true|false")]
+    pub anon_exact_count: Option<bool>,
+    /// How long a request may take in the database when nobody is signed in, 1s to 60s (with a long limit a few
+    /// visitors can hold all of the project's connections)
+    #[arg(long, value_name = "DURATION", value_parser = parse_request_time)]
+    pub anon_timeout: Option<Duration>,
+    /// The same for a signed-in user
+    #[arg(long, value_name = "DURATION", value_parser = parse_request_time)]
+    pub user_timeout: Option<Duration>,
+    /// The same with the secret key
+    #[arg(long, value_name = "DURATION", value_parser = parse_request_time)]
+    pub server_timeout: Option<Duration>,
+}
+
+fn parse_request_time(s: &str) -> Result<Duration, String> {
+    let time = parse_duration(s)?;
+    if (Duration::from_secs(1)..=Duration::from_secs(60)).contains(&time) {
+        Ok(time)
+    } else {
+        Err("expected 1s to 60s, e.g. 5s or 2500ms".to_owned())
     }
 }
 
