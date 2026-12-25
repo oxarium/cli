@@ -530,7 +530,116 @@ fn more(out: &mut Vec<String>, total: usize) {
     }
 }
 
+/// Why something is closed here, in words; a reason newer than this program as it came.
+fn closed_reason(code: &str) -> String {
+    match code {
+        "rls_off" => "row level security is off",
+        "policy_failed" => "a policy of it failed",
+        "not_security_invoker" => "the view runs with the rights of its owner",
+        "kind_not_supported" => "the Data API does not serve this kind",
+        "not_restored" => "not restored",
+        "narrower_wins" => "only the columns that were granted by themselves are open",
+        "api_off" => "the Data API is off",
+        "not_switched_on" => "not switched on",
+        "search_path_not_fixed" => "runs as its owner without a fixed search_path",
+        "grant_failed" => "the grant was refused",
+        other => return other.replace('_', " "),
+    }
+    .to_owned()
+}
+
+/// What visitors of the app, and its own server, reached at the source and do not reach here. No statement failed for
+/// these, so this comes before everything else. A server that does not count them says nothing.
+fn closed_lines(rls: &Value, out: &mut Vec<String>) {
+    let Some(lost) = rls.get("lost").filter(|v| v.is_object()) else { return };
+    let counted = |n: u64, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
+    let said = match (num(lost, "tables"), num(lost, "functions")) {
+        (0, 0) => "nothing that they reached at the source".to_owned(),
+        (tables, 0) => counted(tables, "table"),
+        (0, functions) => counted(functions, "function"),
+        (tables, functions) => format!("{} and {}", counted(tables, "table"), counted(functions, "function")),
+    };
+    out.push(format!("Closed to visitors: {said}"));
+    let name = |v: &Value| format!("{}.{}", text(v, "schema"), text(v, "name"));
+    let entry = |name: String, v: &Value| {
+        let sql = v.get("open_with").and_then(Value::as_str).map(str::to_owned);
+        (format!("{name}: {}", closed_reason(text(v, "reason"))), sql)
+    };
+    let mut entries: Vec<(String, Option<String>)> = items(rls, "closed").iter().map(|c| entry(name(c), c)).collect();
+    let needs = |w: &Value| strings(w.get("needs").unwrap_or(&Value::Null));
+    entries.extend(items(rls, "waiting").iter().map(|w| (format!("{}: needs {}", name(w), needs(w)), None)));
+    let off = items(rls, "functions").iter().filter(|f| text(f, "state") == "off");
+    entries.extend(off.map(|f| entry(format!("{}({})", name(f), text(f, "signature")), f)));
+    let total = entries.len();
+    for (line, sql) in entries.into_iter().take(LIST_SHOWN) {
+        out.push(format!("  {line}"));
+        // To run in production after the cutover: the cutover restores the source once more.
+        out.extend(sql.map(|sql| format!("    opens with: {sql}")));
+    }
+    more(out, total);
+    let server = items(rls, "server");
+    if !server.is_empty() {
+        out.push(format!("Closed to the app's own server: {}", num(lost, "server")));
+        for s in server.iter().take(LIST_SHOWN) {
+            let could = strings(s.get("privileges").unwrap_or(&Value::Null));
+            out.push(format!("  {}: {} ({could})", text(s, "name"), closed_reason(text(s, "reason"))));
+        }
+        more(out, server.len());
+    }
+}
+
+/// The policies: how many came and which of them failed, or all of them where none came.
+fn policy_lines(rls: &Value, out: &mut Vec<String>) {
+    let policies = items(rls, "policies");
+    let tables = items(rls, "tables").len();
+    if policies.is_empty() && tables == 0 {
+        out.push("RLS: none at the source".to_owned());
+        return;
+    }
+    let carried = rls.get("carried").and_then(Value::as_bool);
+    if carried == Some(true) {
+        let counts = rls.get("policy_counts").unwrap_or(&Value::Null);
+        out.push(format!(
+            "RLS: on for {tables} tables, {} of {} policies came along",
+            num(counts, "created"),
+            num(counts, "total").saturating_sub(num(counts, "not_needed"))
+        ));
+        let failed: Vec<&Value> = policies.iter().filter(|p| text(p, "status") == "failed").collect();
+        for p in failed.iter().take(LIST_SHOWN) {
+            out.push(format!(
+                "  {}.{} {} failed: {}",
+                text(p, "schema"),
+                text(p, "table"),
+                text(p, "name"),
+                text(p, "error")
+            ));
+        }
+        more(out, failed.len());
+        return;
+    }
+    let why = if carried.is_some() {
+        "the project's Data API is off: switch it on, then import again"
+    } else {
+        "row level security is off on the imported tables"
+    };
+    out.push(format!("RLS: {} policies on {tables} tables NOT carried over ({why})", policies.len()));
+    for p in policies.iter().take(LIST_SHOWN) {
+        let roles = strings(p.get("roles").unwrap_or(&Value::Null));
+        out.push(format!(
+            "  {}.{} {} ({} to {roles}) using {}",
+            text(p, "schema"),
+            text(p, "table"),
+            text(p, "name"),
+            text(p, "command"),
+            p.get("using").and_then(Value::as_str).unwrap_or("-")
+        ));
+    }
+    more(out, policies.len());
+}
+
 fn database_lines(db: &Value, out: &mut Vec<String>) {
+    let rls = db.get("rls").unwrap_or(&Value::Null);
+    closed_lines(rls, out);
     let tables = items(db, "tables");
     let imported = tables.iter().filter(|t| text(t, "status") == "imported").count();
     let rows: u64 = tables.iter().map(|t| num(t, "rows_written")).sum();
@@ -556,33 +665,23 @@ fn database_lines(db: &Value, out: &mut Vec<String>) {
             extensions.iter().map(|e| format!("{} {}", text(e, "name"), text(e, "status").replace('_', " "))).collect();
         out.push(format!("Extensions: {}", list.join(", ")));
     }
-    let rls = db.get("rls").cloned().unwrap_or(Value::Null);
-    let policies = items(&rls, "policies");
-    let rls_tables = items(&rls, "tables");
-    if policies.is_empty() && rls_tables.is_empty() {
-        out.push("RLS: none at the source".to_owned());
-    } else {
-        out.push(format!(
-            "RLS: {} policies on {} tables NOT carried over (row level security is off on the imported tables)",
-            policies.len(),
-            rls_tables.len()
-        ));
-        for p in policies.iter().take(LIST_SHOWN) {
-            let roles = strings(p.get("roles").unwrap_or(&Value::Null));
-            out.push(format!(
-                "  {}.{} {} ({} to {roles}) using {}",
-                text(p, "schema"),
-                text(p, "table"),
-                text(p, "name"),
-                text(p, "command"),
-                p.get("using").and_then(Value::as_str).unwrap_or("-")
-            ));
+    policy_lines(rls, out);
+    let unmet = items(db, "unmet");
+    if !unmet.is_empty() {
+        out.push(format!("Needs a change: {}", unmet.len()));
+        for u in unmet.iter().take(LIST_SHOWN) {
+            let why = if text(u, "kind") == "auth_trigger" {
+                "nothing runs it here, accounts are not in this database (use the webhook user.created)".to_owned()
+            } else {
+                format!("uses {}, not in this database", strings(u.get("names").unwrap_or(&Value::Null)))
+            };
+            out.push(format!("  {}: {why}", text(u, "name")));
         }
-        more(out, policies.len());
+        more(out, unmet.len());
     }
     for role in items(db, "roles") {
         out.push(format!(
-            "Role {} -> {}: {} grants not copied",
+            "Role {} -> {}: {} grants at the source",
             text(role, "source"),
             text(role, "mapped_to"),
             num(role, "grants")
@@ -653,7 +752,8 @@ fn vercel_lines(vercel: &Value, out: &mut Vec<String>) {
 
 fn cutover_lines(cut: &Value, out: &mut Vec<String>) {
     out.push("Cutover:".to_owned());
-    if let Some(db) = cut.get("database") {
+    // Until its commit is sure the restore is not said to be there.
+    if let Some(db) = cut.get("database").filter(|db| db.get("committing").is_none()) {
         out.push(format!("  database   {} tables, {} rows restored", num(db, "tables"), num(db, "rows")));
     }
     if let Some(users) = cut.get("users") {
@@ -664,6 +764,12 @@ fn cutover_lines(cut: &Value, out: &mut Vec<String>) {
     }
     if let Some(domains) = cut.get("domains") {
         out.push(format!("  domains    added: {}", strings(domains.get("added").unwrap_or(&Value::Null))));
+    }
+    if let Some(back) = cut.get("taken_back") {
+        let (accounts, stay) = (num(back, "accounts"), num(back, "still_here"));
+        out.push(format!(
+            "  taken back {accounts} accounts, because their rows did not come; {stay} imported ones stay"
+        ));
     }
 }
 
@@ -720,5 +826,65 @@ mod tests {
         assert!(lines.iter().any(|l| l.contains("0 of 30 tables imported")), "{lines:?}");
         assert_eq!(lines.iter().filter(|l| l.starts_with("  table ")).count(), LIST_SHOWN);
         assert!(lines.iter().any(|l| l.contains("and 10 more")));
+    }
+
+    #[test]
+    fn what_is_closed_to_visitors_comes_first() {
+        let rls = json!({
+            "lost": {"tables": 2, "functions": 1, "server": 1}, "carried": true, "tables": ["public.orders"],
+            "policy_counts": {"total": 3, "created": 1, "failed": 1, "not_needed": 1},
+            "policies": [{"schema": "public", "table": "orders", "name": "own", "command": "SELECT", "status": "created"},
+                         {"schema": "public", "table": "orders", "name": "staff", "status": "failed", "error": "no vault"}],
+            "closed": [{"schema": "public", "name": "notes", "kind": "table", "reason": "rls_off",
+                        "anon": ["select"], "authenticated": ["select"],
+                        "open_with": "ALTER TABLE public.notes ENABLE ROW LEVEL SECURITY"}],
+            "waiting": [{"schema": "public", "name": "orders", "needs": ["public.is_staff(uuid)"]}],
+            "functions": [{"schema": "public", "name": "is_staff", "signature": "uuid", "state": "off",
+                           "reason": "something_new", "open_with": null, "used_by": []},
+                          {"schema": "public", "name": "total", "signature": "", "state": "on", "used_by": []}],
+            "server": [{"name": "public.sums", "kind": "materialized_view", "reason": "kind_not_supported",
+                        "privileges": ["select"]}]
+        });
+        let unmet = json!([{"kind": "auth_trigger", "name": "on_signup", "names": ["auth.users"]},
+                           {"kind": "function", "name": "public.f()", "names": ["storage.objects"]}]);
+        let taken = json!({"database": {"committing": "731"}, "taken_back": {"accounts": 6, "still_here": 1}});
+        let report = json!({"database": {"rls": rls, "unmet": unmet}, "cutover": taken});
+        let lines = report_lines(&import("ready", json!({ "report": report })));
+        let at = lines.iter().position(|l| l.starts_with("Closed to visitors")).unwrap();
+        let first = [
+            "Closed to visitors: 2 tables and 1 function",
+            "  public.notes: row level security is off",
+            "    opens with: ALTER TABLE public.notes ENABLE ROW LEVEL SECURITY",
+            "  public.orders: needs public.is_staff(uuid)",
+            "  public.is_staff(uuid): something new",
+            "Closed to the app's own server: 1",
+            "  public.sums: the Data API does not serve this kind (select)",
+        ];
+        assert_eq!(lines[at..at + first.len()], first, "{lines:#?}");
+        assert!(lines[at + first.len()].starts_with("Database ("), "{lines:#?}");
+        for line in [
+            "RLS: on for 1 tables, 1 of 2 policies came along",
+            "  public.orders staff failed: no vault",
+            "Needs a change: 2",
+            "  public.f(): uses storage.objects, not in this database",
+            "  taken back 6 accounts, because their rows did not come; 1 imported ones stay",
+        ] {
+            assert!(lines.iter().any(|l| l == line), "{line}: {lines:#?}");
+        }
+        assert!(!lines.iter().any(|l| l.contains("rows restored")), "{lines:#?}");
+    }
+
+    #[test]
+    fn a_report_says_that_nothing_is_closed_and_why_no_policy_came() {
+        let lines = |rls: Value| report_lines(&import("ready", json!({"report": {"database": {"rls": rls}}})));
+        let policies = json!([{"schema": "public", "table": "a", "name": "p", "command": "SELECT", "roles": ["anon"]}]);
+        let none = json!({"tables": 0, "functions": 0, "server": 0});
+        let off = lines(json!({"lost": none, "carried": false, "tables": ["public.a"], "policies": policies}));
+        assert!(off.iter().any(|l| l == "Closed to visitors: nothing that they reached at the source"), "{off:#?}");
+        assert!(off.iter().any(|l| l.contains("NOT carried over (the project's Data API is off")), "{off:#?}");
+        // A server from before this was counted.
+        let old = lines(json!({"tables": ["public.a"], "policies": policies}));
+        assert!(!old.iter().any(|l| l.contains("Closed to")), "{old:#?}");
+        assert!(old.iter().any(|l| l.contains("NOT carried over (row level security is off")), "{old:#?}");
     }
 }
