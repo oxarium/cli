@@ -234,6 +234,70 @@ fn attributes_define_and_delete() {
     assert_eq!(reqs.len(), 4, "no DELETE without --yes");
 }
 
+/// Every build of 0.1.0 answers the same version: `features` says what the server can do.
+fn meta(features: &[&str]) -> Reply {
+    ok(json!({"version": "0.1.0", "setup_required": false, "registry_host": null, "features": features}))
+}
+
+const WRITERS_DEFINE: &[&str] =
+    &["attributes", "define", "plan", "--type", "string", "--workspace-wide", "--workspace", WS, "--writer", "shop"];
+const WRITERS_CLEAR: &[&str] =
+    &["attributes", "update", "plan", "--workspace-wide", "--workspace", WS, "--no-writers", "--json"];
+
+/// Such a server drops `writers` and answers 201: the command must not report it as stored.
+#[test]
+fn attribute_writers_are_refused_by_a_server_that_would_drop_them() {
+    let mock = Mock::start(vec![meta(&["auth"]), meta(&["auth"])]);
+    let sb = mock.sandbox();
+    for args in [WRITERS_DEFINE, WRITERS_CLEAR] {
+        let out = sb.run(args, "");
+        out.expect(5);
+        for want in ["older than 0.1.0-rc.4", "nothing was changed"] {
+            assert!(out.stderr.contains(want), "{want}: {}", out.stderr);
+        }
+    }
+    let reqs = mock.requests();
+    assert_eq!(reqs.len(), 2);
+    for request in &reqs {
+        starts(request, "GET /v1/meta");
+    }
+}
+
+#[test]
+fn attribute_writers_are_sent_as_ids_and_listed_as_slugs() {
+    let shared = json!({"id": ATTRIBUTE, "name": "plan", "type": "string", "scope": "workspace", "project_id": null,
+                        "writable_by": "backend", "writers": [PROJECT], "include_in_session": false,
+                        "default": null, "validation": {}, "created_at": "2026-12-14T09:00:00Z"});
+    let list = json!({"data": [shared.clone()]});
+    let projects = json!({"data": [{"id": PROJECT, "workspace_id": WS, "name": "Shop", "slug": "shop",
+                                    "ref": "k3x9p2m7q4", "created_at": "2026-12-01T09:00:00Z",
+                                    "updated_at": "2026-12-01T09:00:00Z"}], "next_cursor": null});
+    let new = || meta(&["auth", "auth_accounts"]);
+    let mock = Mock::start(vec![
+        new(),
+        ok(projects.clone()),
+        reply(201, shared.clone()),
+        new(),
+        ok(list.clone()),
+        ok(shared),
+        ok(list),
+        ok(projects),
+    ]);
+    let sb = mock.sandbox();
+    sb.run(WRITERS_DEFINE, "").expect(0);
+    sb.run(WRITERS_CLEAR, "").expect(0);
+    let out = sb.run(&["attributes", "list", "--workspace-wide", "--workspace", WS], "");
+    out.expect(0);
+    assert!(out.stdout.contains("writers") && out.stdout.contains("shop"), "{}", out.stdout);
+
+    let reqs = mock.requests();
+    starts(&reqs[2], &format!("POST /v1/workspaces/{WS}/attributes"));
+    assert_eq!(body(&reqs[2]), json!({"name": "plan", "type": "string", "writers": [PROJECT]}));
+    starts(&reqs[5], &format!("PATCH /v1/attributes/{ATTRIBUTE}"));
+    assert_eq!(body(&reqs[5]), json!({"writers": []}));
+    assert_eq!(reqs.len(), 8);
+}
+
 fn auth_document(enabled: bool) -> Value {
     json!({"workspace_id": WS, "enabled": enabled, "slug": "acme", "issuer": null, "login_url": null,
            "custom_domain": null, "signup": "invite_only",

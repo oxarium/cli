@@ -482,6 +482,12 @@ impl Meta {
     pub fn has(&self, feature: &str) -> bool {
         self.features.iter().any(|f| f == feature)
     }
+
+    /// A server older than 0.1.0-rc.4 that signs people in. Every build of 0.1.0 answers the version `0.1.0`; what
+    /// came with that release tells it apart: `auth_accounts`, which goes with `auth` since then.
+    pub fn sign_in_before_rc4(&self) -> bool {
+        self.has("auth") && !self.has("auth_accounts")
+    }
 }
 
 /// A service definition (project level).

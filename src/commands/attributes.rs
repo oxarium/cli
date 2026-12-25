@@ -6,6 +6,7 @@ use serde_json::{Map, Value, json};
 
 use super::users::is_attribute_name;
 use super::{Ctx, Session, confirm_or_yes};
+use crate::api::Client;
 use crate::api::billing::Scope;
 use crate::cli::AttributesCmd;
 use crate::error::{Error, Exit, Result};
@@ -63,6 +64,7 @@ pub fn run(ctx: &Ctx, cmd: AttributesCmd) -> Result<Exit> {
                 body["writable_by"] = json!(w.as_str());
             }
             if !writers.is_empty() {
+                knows_writers(client)?;
                 body["writers"] = json!(writer_ids(ctx, &session, &writers)?);
             }
             if in_session {
@@ -101,6 +103,7 @@ pub fn run(ctx: &Ctx, cmd: AttributesCmd) -> Result<Exit> {
                 body.insert("writable_by".into(), json!(w.as_str()));
             }
             if no_writers || !writers.is_empty() {
+                knows_writers(client)?;
                 body.insert("writers".into(), json!(writer_ids(ctx, &session, &writers)?));
             }
             if in_session || not_in_session {
@@ -154,6 +157,17 @@ fn scope_id(ctx: &Ctx, session: &Session, workspace_wide: bool) -> Result<String
     } else {
         resolver.project(ctx.global.project.as_deref(), ctx.global.workspace.as_deref())?.id
     })
+}
+
+/// An older server reads the fields it knows and answers 2xx: the projects would be left out without a word.
+fn knows_writers(client: &Client) -> Result<()> {
+    if client.meta()?.value.sign_in_before_rc4() {
+        return Err(Error::invalid(
+            "this server is older than 0.1.0-rc.4 and cannot keep which projects write a shared attribute: update it, \
+             then run this again (nothing was changed)",
+        ));
+    }
+    Ok(())
 }
 
 /// The ids of the projects `--writer` names (id, slug or name), in order.
