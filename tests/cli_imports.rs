@@ -32,7 +32,9 @@ fn report() -> Value {
             "failed": []
         },
         "auth": {"users": 5, "importable": 4, "with_password": 1, "providers": {"google": 1},
-                 "unsupported_providers": {"github": 1}, "skipped": {"no_email": 1}, "unsupported_hash": 1},
+                 "logins": {"google": 1}, "skipped": {"duplicate_email": 1}, "not_imported": 1, "unsupported_hash": 1,
+                 "providers_to_set_up": [{"provider": "google", "callback": "https://acme.example.com/callback"}],
+                 "sessions": {"users": 2, "importable": 3, "left": {}, "unread": false}},
         "vercel": {
             "project": {}, "service": {"status": "created", "config": {"builder": "nextjs"}},
             "variables": [{"key": "API_KEY", "targets": ["production", "preview"], "status": ["preview", "staged"]},
@@ -42,7 +44,9 @@ fn report() -> Value {
         },
         "verification": {"passed": false, "checks": [
             {"name": "rows", "status": "failed", "detail": "2 tables, 3 rows; 1 tables differ or failed"},
-            {"name": "rls", "status": "warning", "detail": "1 policies on 1 tables not carried over"}]}
+            {"name": "rls", "status": "warning", "detail": "1 policies on 1 tables not carried over"},
+            {"name": "users", "status": "warning",
+             "detail": "4 of 5 users, 1 with a password. skipped: duplicate_email 1."}]}
     })
 }
 
@@ -114,9 +118,9 @@ fn supabase_import_reads_the_url_from_stdin_follows_it_and_prints_the_report() {
         "Extensions: pgcrypto installed, uuid-ossp not allowed",
         "RLS: 1 policies on 1 tables NOT carried over",
         "public.profiles own_profile (SELECT to authenticated) using (id = auth.uid())",
-        "Users: 5 at the source, 4 importable, 1 with a password",
-        "skipped: no_email 1",
-        "providers not supported (imported by email): github 1",
+        "Users: 5 at the source, 4 come along, 1 with a password, 3 sessions",
+        "switch on sign-in with google before the cutover, callback https://acme.example.com/callback",
+        "4 of 5 users, 1 with a password. skipped: duplicate_email 1.",
         "API_KEY",
         "preview, staged",
         "app.example.com",
@@ -239,6 +243,7 @@ fn cutover_is_held_for_approval_never_done() {
     let reqs = mock.requests();
     assert!(reqs[0].line.starts_with(&format!("POST /v1/imports/{IMPORT}/cutover ")), "{}", reqs[0].line);
     assert_eq!(reqs[0].header("x-change-reason"), Some("go live"));
+    assert_eq!(reqs[0].body, "", "the sessions come along when nothing is said");
     let all = out.all_output();
     for want in [
         "held cutover of import",
@@ -255,9 +260,53 @@ fn cutover_is_held_for_approval_never_done() {
     assert!(out.stderr.contains("import status"), "{}", out.stderr);
 
     let mock = Mock::start(vec![held_cutover()]);
-    let out = mock.sandbox().run(&["--json", "import", "cutover", IMPORT], "");
+    let out = mock.sandbox().run(&["--json", "import", "cutover", IMPORT, "--no-sessions"], "");
     out.expect(10);
     assert_eq!(out.json()["action"], "migration.cutover");
+    assert_eq!(body(&mock.requests()[0]), json!({"sessions": false}));
+}
+
+#[test]
+fn a_connection_that_is_kept_for_the_sessions_is_shown_and_can_be_erased() {
+    let completed = |kept: Value, erased: Value, by: Value| {
+        let looks = json!({"source_kept_until": kept, "source_erased_at": erased, "ended_by": by,
+                           "silent_since": null, "renewed": 2, "ended": 1});
+        let sessions = json!({"wanted": true, "users": 2, "written": 3, "left": {}, "looks": looks});
+        import("completed", json!({"report": {"cutover": {"sessions": sessions}}}))
+    };
+    let kept = completed(json!("2026-12-26T09:00:00Z"), Value::Null, Value::Null);
+    let erased = completed(Value::Null, json!("2026-12-25T10:00:00Z"), json!("admin"));
+    let mock = Mock::start(vec![
+        ok(kept.clone()),
+        ok(kept.clone()),
+        ok(kept),
+        (204, vec![], String::new()),
+        ok(erased),
+        ok(import("ready", json!({}))),
+        problem(409, "conflict"),
+    ]);
+    let sb = mock.sandbox();
+    let out = sb.run(&["import", "status", IMPORT], "");
+    out.expect(0);
+    let all = out.all_output();
+    for want in ["sessions   3 of 2 users", "read once a minute until", &format!("import disconnect {IMPORT}")] {
+        assert!(all.contains(want), "{want:?} missing:\n{all}");
+    }
+
+    // Without a terminal it asks for --yes, and sends nothing but the question what there is.
+    let out = sb.run(&["import", "disconnect", IMPORT], "");
+    out.expect(2);
+    assert_eq!(mock.requests().len(), 2);
+    let out = sb.run(&["--reason", "all moved", "import", "disconnect", IMPORT, "--yes"], "");
+    out.expect(0);
+    assert!(out.all_output().contains("keeps no connection to its source"), "{}", out.all_output());
+    let reqs = mock.requests();
+    assert!(reqs[3].line.starts_with(&format!("DELETE /v1/imports/{IMPORT}/source ")), "{}", reqs[3].line);
+    assert_eq!(reqs[3].header("x-change-reason"), Some("all moved"));
+
+    let out = sb.run(&["import", "disconnect", IMPORT, "--yes"], "");
+    out.expect(5);
+    assert!(out.stderr.contains("import cancel"), "{}", out.stderr);
 }
 
 #[test]
@@ -293,7 +342,7 @@ fn mcp_migration_tools_hold_the_cutover_and_never_return_secrets() {
     assert_eq!(value["approval_id"], APPROVAL);
     assert!(value["summary"].to_string().contains("RLS: 1 policies"));
 
-    let result = client.call("migration_cutover", json!({"import": IMPORT}));
+    let result = client.call("migration_cutover", json!({"import": IMPORT, "sessions": false}));
     let value = structured(&result);
     assert_eq!(value["status"], "held_for_approval");
     assert_eq!(value["applied"], false);
@@ -309,6 +358,7 @@ fn mcp_migration_tools_hold_the_cutover_and_never_return_secrets() {
     assert_eq!(sent["request_cutover"], true, "agent mode by default");
     assert_eq!(reqs[0].header("x-change-reason"), Some("agent import"));
     assert!(reqs[2].line.starts_with(&format!("POST /v1/imports/{IMPORT}/cutover ")));
+    assert_eq!(body(&reqs[2]), json!({"sessions": false}));
 }
 
 #[test]

@@ -1,4 +1,4 @@
-//! `import supabase|vercel|status|cutover|cancel` (`contract/migration.md`).
+//! `import supabase|vercel|status|cutover|disconnect|cancel` (`contract/migration.md`).
 //!
 //! An import writes into a new preview environment; production changes only
 //! at the cutover, which the API always holds for a human's approval. The
@@ -59,13 +59,13 @@ pub fn run(ctx: &Ctx, cmd: ImportCmd) -> Result<Exit> {
             ctx.show(&import, |i| show(ctx, i));
             Ok(Exit::Ok)
         }
-        ImportCmd::Cutover { id } => {
+        ImportCmd::Cutover { id, no_sessions } => {
             let session = ctx.session()?;
             let import_id = match id {
                 Some(id) => id,
                 None => find(ctx, &session, None)?.value.id,
             };
-            let approval = session.client.request_cutover(&import_id, ctx.reason()).map_err(|e| {
+            let approval = session.client.request_cutover(&import_id, !no_sessions, ctx.reason()).map_err(|e| {
                 e.with_hint_for(
                     "import_not_ready",
                     format!(
@@ -82,6 +82,38 @@ pub fn run(ctx: &Ctx, cmd: ImportCmd) -> Result<Exit> {
             })?;
             held(ctx, &import_id, &approval);
             Ok(Exit::HeldForApproval)
+        }
+        ImportCmd::Disconnect { id, yes } => {
+            let session = ctx.session()?;
+            let import_id = find(ctx, &session, id.as_deref())?.value.id;
+            if !yes {
+                if !prompt::interactive() {
+                    return Err(Error::usage("pass --yes to erase the connection without a prompt"));
+                }
+                let question = format!(
+                    "Erase the connection to the source of import {}? Whoever has not opened the app here yet may \
+                     have to sign in again, and signing out at the source no longer counts here.",
+                    display(&import_id)
+                );
+                if !prompt::confirm(&question)? {
+                    return Err(Error::usage("not erased"));
+                }
+            }
+            session.client.erase_source(&import_id, ctx.reason()).map_err(|e| {
+                e.with_hint_for(
+                    "conflict",
+                    format!(
+                        "The import is still open: `{} import cancel {}` ends it and erases the connection.",
+                        brand::BIN_NAME,
+                        display(&import_id)
+                    ),
+                )
+            })?;
+            let import = session.client.import(&import_id)?;
+            ctx.show(&import, |i| {
+                ctx.out.success(&format!("Import {} keeps no connection to its source", display(&i.id)));
+            });
+            Ok(Exit::Ok)
         }
         ImportCmd::Cancel { id, yes } => {
             let session = ctx.session()?;
@@ -413,7 +445,18 @@ pub fn next_step(import: &Import) -> Next {
         "cutover_queued" | "cutting_over" => Next::Note(format!(
             "The cutover was approved and is writing production; `{bin} import status {id} --wait` follows it."
         )),
-        "completed" => Next::Done(format!("Import {id} completed: production has the imported data.")),
+        "completed" => {
+            let mut text = format!("Import {id} completed: production has the imported data.");
+            if let Some(until) = import.source_kept_until() {
+                text.push_str(&format!(
+                    " Move the app to this project's URL and key under the address that it has now, then pause the \
+                     source and do not empty it: until {} the server reads it for the sessions that nobody has used \
+                     here yet. `{bin} import disconnect {id}` ends that and erases the connection.",
+                    short_time(until)
+                ));
+            }
+            Next::Done(text)
+        }
         "failed" => Next::Warn(format!(
             "The import failed ({}). Production is unchanged; the preview environment stays.",
             display(error.as_deref().unwrap_or("no reason given"))
@@ -515,13 +558,6 @@ fn strings(v: &Value) -> String {
         Value::String(s) => s.clone(),
         _ => String::new(),
     }
-}
-
-/// `"k 1, l 2"` of a `{k: 1, l: 2}` object.
-fn counts(v: Option<&Value>) -> String {
-    v.and_then(Value::as_object)
-        .map(|m| m.iter().map(|(k, n)| format!("{k} {}", n.as_u64().unwrap_or(0))).collect::<Vec<_>>().join(", "))
-        .unwrap_or_default()
 }
 
 fn more(out: &mut Vec<String>, total: usize) {
@@ -697,26 +733,23 @@ fn database_lines(db: &Value, out: &mut Vec<String>) {
     }
 }
 
+/// Who comes along, and what has to be done for them before the cutover. The checks `users` and `sessions` say, in the
+/// server's words, who comes with less and who does not come.
 fn auth_lines(auth: &Value, out: &mut Vec<String>) {
+    let sessions = auth.get("sessions").map(|s| format!(", {} sessions", num(s, "importable"))).unwrap_or_default();
     out.push(format!(
-        "Users: {} at the source, {} importable, {} with a password (written to production at the cutover)",
+        "Users: {} at the source, {} come along, {} with a password{sessions}",
         num(auth, "users"),
         num(auth, "importable"),
         num(auth, "with_password")
     ));
-    let skipped = counts(auth.get("skipped"));
-    if !skipped.is_empty() {
-        out.push(format!("  skipped: {skipped}"));
+    for p in items(auth, "providers_to_set_up") {
+        let callback = p.get("callback").and_then(Value::as_str).map(|c| format!(", callback {c}")).unwrap_or_default();
+        out.push(format!("  switch on sign-in with {} before the cutover{callback}", text(p, "provider")));
     }
-    if num(auth, "unsupported_hash") > 0 {
-        out.push(format!(
-            "  {} without a usable password hash (they sign in by email code or reset it)",
-            num(auth, "unsupported_hash")
-        ));
-    }
-    let providers = counts(auth.get("unsupported_providers"));
-    if !providers.is_empty() {
-        out.push(format!("  providers not supported (imported by email): {providers}"));
+    let taken = strings(auth.get("taken_addresses").unwrap_or(&Value::Null));
+    if !taken.is_empty() {
+        out.push(format!("  delete these accounts here before the cutover, and their users come: {taken}"));
     }
 }
 
@@ -759,6 +792,9 @@ fn cutover_lines(cut: &Value, out: &mut Vec<String>) {
     if let Some(users) = cut.get("users") {
         out.push(format!("  users      {} inserted", num(users, "inserted")));
     }
+    if let Some(sessions) = cut.get("sessions") {
+        session_lines(sessions, out);
+    }
     if let Some(vars) = cut.get("variables") {
         out.push(format!("  variables  written: {}", strings(vars.get("written").unwrap_or(&Value::Null))));
     }
@@ -771,6 +807,36 @@ fn cutover_lines(cut: &Value, out: &mut Vec<String>) {
             "  taken back {accounts} accounts, because their rows did not come; {stay} imported ones stay"
         ));
     }
+}
+
+/// The sessions that came along, and the looks at the source for those that nobody has used here yet.
+fn session_lines(sessions: &Value, out: &mut Vec<String>) {
+    if sessions.get("wanted").and_then(Value::as_bool) == Some(false) {
+        out.push("  sessions   left behind: everybody signs in again".to_owned());
+        return;
+    }
+    out.push(format!("  sessions   {} of {} users", num(sessions, "written"), num(sessions, "users")));
+    let Some(looks) = sessions.get("looks").filter(|v| v.is_object()) else { return };
+    let connection = if let Some(until) = looks.get("source_kept_until").and_then(Value::as_str) {
+        let silent = looks.get("silent_since").and_then(Value::as_str);
+        let silent = silent.map(|at| format!(", no answer since {}", short_time(at))).unwrap_or_default();
+        format!("read once a minute until {}{silent}", short_time(until))
+    } else {
+        let why = match text(looks, "ended_by") {
+            "done" => "every session has come",
+            "time" => "the 24 hours were over",
+            "source" => "it had not answered for ten minutes",
+            "admin" => "on request",
+            "recovery" => "this server came back from a backup",
+            other => other,
+        };
+        format!("connection erased {} ({why})", short_time(text(looks, "source_erased_at")))
+    };
+    out.push(format!(
+        "  source     {connection}; {} sessions renewed, {} ended",
+        num(looks, "renewed"),
+        num(looks, "ended")
+    ));
 }
 
 #[cfg(test)]
@@ -872,6 +938,51 @@ mod tests {
             assert!(lines.iter().any(|l| l == line), "{line}: {lines:#?}");
         }
         assert!(!lines.iter().any(|l| l.contains("rows restored")), "{lines:#?}");
+    }
+
+    #[test]
+    fn a_report_says_who_comes_and_how_long_the_source_is_read() {
+        let auth = json!({"users": 5, "importable": 4, "with_password": 1, "sessions": {"users": 3, "importable": 6},
+                          "providers_to_set_up": [{"provider": "github", "callback": "https://a.example.com/cb"},
+                                                  {"provider": "gitlab"}],
+                          "taken_addresses": ["a@example.com", "b@example.com"]});
+        let lines = report_lines(&import("ready", json!({"report": {"auth": auth}})));
+        for line in [
+            "Users: 5 at the source, 4 come along, 1 with a password, 6 sessions",
+            "  switch on sign-in with github before the cutover, callback https://a.example.com/cb",
+            "  switch on sign-in with gitlab before the cutover",
+            "  delete these accounts here before the cutover, and their users come: a@example.com, b@example.com",
+        ] {
+            assert!(lines.iter().any(|l| l == line), "{line}: {lines:#?}");
+        }
+
+        let done = |sessions: Value| import("completed", json!({"report": {"cutover": {"sessions": sessions}}}));
+        let has = |i: &Import, line: &str| {
+            let lines = report_lines(i);
+            assert!(lines.iter().any(|l| l == line), "{line}: {lines:#?}");
+        };
+        let mut looks = json!({"source_kept_until": "2026-12-26T09:00:00Z", "source_erased_at": null, "ended_by": null,
+                               "silent_since": null, "renewed": 2, "ended": 1});
+        let kept = done(json!({"wanted": true, "users": 3, "written": 6, "left": {}, "looks": looks}));
+        assert_eq!(kept.source_kept_until(), Some("2026-12-26T09:00:00Z"));
+        let until = short_time("2026-12-26T09:00:00Z");
+        has(&kept, "  sessions   6 of 3 users");
+        has(&kept, &format!("  source     read once a minute until {until}; 2 sessions renewed, 1 ended"));
+        let Next::Done(text) = next_step(&kept) else { panic!("done") };
+        assert!(text.contains("do not empty it") && text.contains("import disconnect"), "{text}");
+
+        looks["source_kept_until"] = Value::Null;
+        looks["source_erased_at"] = json!("2026-12-26T09:00:00Z");
+        looks["ended_by"] = json!("source");
+        let erased = done(json!({"wanted": true, "users": 3, "written": 6, "left": {}, "looks": looks}));
+        let why = "it had not answered for ten minutes";
+        has(&erased, &format!("  source     connection erased {until} ({why}); 2 sessions renewed, 1 ended"));
+        let Next::Done(text) = next_step(&erased) else { panic!("done") };
+        assert!(!text.contains("disconnect"), "{text}");
+
+        let left = done(json!({"wanted": false, "users": 0, "written": 0, "left": {}}));
+        has(&left, "  sessions   left behind: everybody signs in again");
+        assert_eq!(left.source_kept_until(), None);
     }
 
     #[test]

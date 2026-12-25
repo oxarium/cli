@@ -742,6 +742,18 @@ pub enum ImportCmd {
         /// Import id [default: the project's newest import]
         #[arg(value_name = "ID")]
         id: Option<String>,
+        /// Leave the users' sessions behind: everybody signs in again
+        #[arg(long)]
+        no_sessions: bool,
+    },
+    /// Erase the connection to the source that a cutover keeps for up to 24 hours, for the users' sessions
+    Disconnect {
+        /// Import id [default: the project's newest import]
+        #[arg(value_name = "ID")]
+        id: Option<String>,
+        /// Do not ask for confirmation (required without a terminal)
+        #[arg(long, short)]
+        yes: bool,
     },
     /// Cancel an open import (the preview environment stays)
     Cancel {
