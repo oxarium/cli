@@ -288,7 +288,7 @@ fn attribute_writers_are_sent_as_ids_and_listed_as_slugs() {
     sb.run(WRITERS_CLEAR, "").expect(0);
     let out = sb.run(&["attributes", "list", "--workspace-wide", "--workspace", WS], "");
     out.expect(0);
-    assert!(out.stdout.contains("writers") && out.stdout.contains("shop"), "{}", out.stdout);
+    assert!(out.stdout.contains("WRITERS") && out.stdout.contains("shop"), "{}", out.stdout);
 
     let reqs = mock.requests();
     starts(&reqs[2], &format!("POST /v1/workspaces/{WS}/attributes"));
