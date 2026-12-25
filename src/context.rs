@@ -6,7 +6,7 @@
 //! (every API token does) needs no selector at all.
 
 use crate::api::models::{Environment, Project, Workspace};
-use crate::api::url::is_uuid;
+use crate::api::url::{ApiUrl, encode, is_uuid};
 use crate::api::{Client, PageRequest, collect_pages};
 use crate::brand;
 use crate::config::link::Link;
@@ -102,6 +102,22 @@ impl<'a> Resolver<'a> {
             ))
         })
     }
+}
+
+/// The console's page where the owners and admins of a project's workspace decide about held changes. `None` when the
+/// server does not say where its console is, or does not answer: a held change is reported either way.
+pub fn approvals_page(client: &Client, project_id: &str) -> Option<String> {
+    let console = ApiUrl::parse(client.meta().ok()?.value.console_url.as_deref()?).ok()?;
+    let workspaces = client.workspaces().ok()?.value.data;
+    let slug = match workspaces.as_slice() {
+        // An API token sees the workspace it belongs to and no other.
+        [only] => &only.slug,
+        several => {
+            let id = client.project(project_id).ok()?.value.workspace_id;
+            &several.iter().find(|w| w.id == id)?.slug
+        }
+    };
+    Some(format!("{console}/w/{}/approvals", encode(slug)))
 }
 
 fn pick_workspace<'w>(workspaces: &'w [Workspace], sel: &str) -> Result<&'w Workspace> {

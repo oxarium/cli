@@ -6,7 +6,7 @@
 
 mod common;
 
-use common::{ENV, McpClient, Mock, PROJECT, Reply, Sandbox, TOKEN, environments, ok, problem, structured};
+use common::{ENV, McpClient, Mock, PROJECT, Reply, Sandbox, TOKEN, environments, ok, problem, structured, workspaces};
 use serde_json::{Value, json};
 
 const DEPLOYMENT: &str = "0193b5e0-7c1a-7d2e-9f00-000000000020";
@@ -16,6 +16,7 @@ const CRON: &str = "0193b5e0-7c1a-7d2e-9f00-000000000031";
 const DOMAIN: &str = "0193b5e0-7c1a-7d2e-9f00-000000000040";
 const DB: &str = "0193b5e0-7c1a-7d2e-9f00-000000000010";
 const APPROVAL: &str = "0193b5e0-7c1a-7d2e-9f00-00000000000d";
+const APPROVALS_PAGE: &str = "https://console.example.com/w/acme/approvals";
 const PREVIEW_ENV: &str = "0193b5e0-7c1a-7d2e-9f00-00000000001b";
 const DIGEST: &str = "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
 
@@ -77,6 +78,11 @@ fn runtime(id: &str, name: &str, kind: &str) -> Value {
                           "last_exit": null}],
            "last_request_at": null, "schedule": if kind == "cron" { json!("0 18 * * *") } else { Value::Null },
            "next_run_at": null, "last_run": null})
+}
+
+/// A server that says where its console is, as `GET /v1/meta` does since 0.1.0-rc.4.
+fn console() -> Reply {
+    ok(json!({"version": "0.1.0", "features": ["auth", "auth_accounts"], "console_url": "https://console.example.com"}))
 }
 
 /// Every build of 0.1.0 answers the same version: `features` says what the server can do.
@@ -179,6 +185,8 @@ fn deploy_to_production_waits_for_approval_with_exit_10() {
         created(deployment(12, "queued", json!({}))),
         ok(deployment(12, "planned", json!({"migrations": destructive_plan()}))),
         ok(held_deployment()),
+        console(),
+        ok(workspaces()),
     ]);
     let sb = mock.sandbox();
     let spec = format!("web={}", image());
@@ -188,6 +196,7 @@ fn deploy_to_production_waits_for_approval_with_exit_10() {
         "deployment #12 created",
         "waits for approval",
         APPROVAL,
+        APPROVALS_PAGE,
         "2 pending migrations (1 DESTRUCTIVE), 5 applied",
         "0007_drop.sql  [DESTRUCTIVE]",
         "DROP TABLE legacy",
@@ -197,15 +206,69 @@ fn deploy_to_production_waits_for_approval_with_exit_10() {
         assert!(out.all_output().contains(want), "{want}: {}", out.all_output());
     }
     assert!(!out.all_output().contains("rror"), "held is not an error: {}", out.all_output());
-    assert_eq!(mock.requests().len(), 4, "the deployment was created once");
+    let created_ones = mock.requests().iter().filter(|r| r.line.starts_with("POST ")).count();
+    assert_eq!(created_ones, 1, "the deployment was created once");
 
     // The same in JSON: the deployment on stdout, exit 10.
-    let mock =
-        Mock::start(vec![ok(environments()), created(deployment(12, "queued", json!({}))), ok(held_deployment())]);
+    let mock = Mock::start(vec![
+        ok(environments()),
+        created(deployment(12, "queued", json!({}))),
+        ok(held_deployment()),
+        console(),
+        ok(workspaces()),
+    ]);
     let out = mock.sandbox().run(&with(&["--json", "deploy", "--image", &spec, "--wait", "--interval", "10ms"]), "");
     out.expect(10);
     assert_eq!(out.json()["status"], "awaiting_approval");
     assert_eq!(out.json()["approval_id"], APPROVAL);
+    assert_eq!(out.json()["approval_url"], APPROVALS_PAGE);
+}
+
+/// A server that does not say where its console is, and a console address that is none: the deployment is reported
+/// all the same, without a page.
+#[test]
+fn a_held_deployment_is_reported_without_a_page_when_there_is_none() {
+    let at = |url: &str| ok(json!({"version": "0.1.0", "features": [], "console_url": url}));
+    for silent in [meta(&["auth"]), at("console.example.com"), at("javascript:alert(1)//"), problem(500, "internal")] {
+        let mock = Mock::start(vec![ok(environments()), ok(held_deployment()), silent.clone()]);
+        let out = mock.sandbox().run(&with(&["deployments", "wait", DEPLOYMENT]), "");
+        out.expect(10);
+        assert!(out.stdout.contains(APPROVAL) && !out.all_output().contains("approve at"), "{}", out.all_output());
+
+        let mock = Mock::start(vec![ok(environments()), ok(held_deployment()), silent]);
+        let out = mock.sandbox().run(&with(&["--json", "deployments", "wait", DEPLOYMENT]), "");
+        out.expect(10);
+        assert_eq!(out.json()["approval_id"], APPROVAL);
+        assert!(out.json().get("approval_url").is_none(), "{}", out.stdout);
+    }
+}
+
+/// Who sees several workspaces gets the page of the project's own.
+#[test]
+fn the_approvals_page_is_the_one_of_the_projects_workspace() {
+    let mut several = workspaces();
+    several["data"].as_array_mut().unwrap().insert(
+        0,
+        json!({"id": "0193b5e0-7c1a-7d2e-9f00-0000000000ff", "name": "Other", "slug": "other", "role": "owner",
+               "created_at": "2026-12-11T09:00:00Z"}),
+    );
+    let project = json!({"id": PROJECT, "workspace_id": several["data"][1]["id"], "name": "shop", "slug": "shop"});
+    let replies = vec![ok(environments()), ok(held_deployment()), console(), ok(several), ok(project)];
+    let mock = Mock::start(replies);
+    let out = mock.sandbox().run(&with(&["--json", "deployments", "wait", DEPLOYMENT]), "");
+    out.expect(10);
+    assert_eq!(out.json()["approval_url"], APPROVALS_PAGE);
+}
+
+#[test]
+fn deploy_without_waiting_says_that_it_is_not_live_yet() {
+    let mock = Mock::start(vec![ok(environments()), created(deployment(12, "queued", json!({})))]);
+    // Not a terminal: it does not wait unless asked to.
+    let out = mock.sandbox().run(&with(&["deploy", "--image", &format!("web={}", image())]), "");
+    out.expect(0);
+    let output = out.all_output();
+    let line = output.lines().find(|l| l.contains("deployments wait")).unwrap_or_default();
+    assert!(line.contains("not live yet") && line.contains(DEPLOYMENT), "{output}");
 }
 
 /// The deployment succeeds on an older server, but nobody can sign in to the app: said before it goes there.
@@ -574,14 +637,18 @@ fn rollback_is_one_command() {
 
 #[test]
 fn promote_held_at_once_exits_10_without_waiting() {
-    let mock = Mock::start(vec![created(held_deployment()), created(held_deployment())]);
+    let held = || created(held_deployment());
+    let mock = Mock::start(vec![held(), console(), ok(workspaces()), held(), console(), ok(workspaces())]);
     let sb = mock.sandbox();
     let out = sb.run(&["promote", DEPLOYMENT, "--no-wait", "--project", PROJECT], "");
     out.expect(10);
-    assert!(out.stdout.contains("waits for approval") && out.stdout.contains(APPROVAL), "{}", out.stdout);
+    for want in ["waits for approval", APPROVAL, APPROVALS_PAGE] {
+        assert!(out.stdout.contains(want), "{want}: {}", out.stdout);
+    }
     let out = sb.run(&["--json", "promote", DEPLOYMENT, "--no-wait", "--project", PROJECT], "");
     out.expect(10);
     assert_eq!(out.json()["status"], "awaiting_approval");
+    assert_eq!(out.json()["approval_url"], APPROVALS_PAGE);
     let reqs = mock.requests();
     assert!(reqs[0].line.starts_with(&format!("POST /v1/deployments/{DEPLOYMENT}/promote ")));
     assert_eq!(body(&reqs[0]), json!({"environment_id": null}));
@@ -923,7 +990,10 @@ fn mcp_deploy_tools_report_held_for_approval() {
         ok(environments()),
         created(deployment(12, "queued", json!({}))),
         ok(held_deployment()),
+        console(),
+        ok(workspaces()),
         ok(held_deployment()),
+        meta(&["auth"]),
         ok(environments()),
         ok(environments()),
         ok(page.clone()),
@@ -952,12 +1022,16 @@ fn mcp_deploy_tools_report_held_for_approval() {
     assert_eq!(value["status"], "held_for_approval");
     assert_eq!(value["applied"], false);
     assert_eq!(value["approval_id"], APPROVAL);
+    assert_eq!(value["approval_url"], APPROVALS_PAGE);
     assert_eq!(value["plan"]["images"]["web"], image());
     assert!(value["plan"]["summary"].to_string().contains("DESTRUCTIVE"));
-    assert!(value["message"].as_str().unwrap().contains("do not create the deployment again"));
+    let message = value["message"].as_str().unwrap();
+    assert!(message.contains("do not create the deployment again") && message.contains(APPROVALS_PAGE), "{message}");
 
+    // An older server does not say where its console is.
     let result = client.call("deploy_status", json!({"deployment": DEPLOYMENT}));
     assert_eq!(structured(&result)["status"], "held_for_approval");
+    assert_eq!(structured(&result)["approval_url"], Value::Null);
 
     let result = client.call("deploy_rollback", tool_args(json!({"to": "11", "reason": "bad release"})));
     let value = structured(&result);
@@ -973,10 +1047,10 @@ fn mcp_deploy_tools_report_held_for_approval() {
     let reqs = mock.requests();
     assert_eq!(body(&reqs[1])["source"], json!({"type": "images", "images": {"web": image()}}));
     assert_eq!(reqs[1].header("x-change-reason"), Some("release 1.4"));
-    assert!(reqs[7].line.starts_with(&format!("POST /v1/environments/{ENV}/rollback ")));
-    assert_eq!(body(&reqs[7]), json!({"deployment_id": EARLIER}));
-    assert_eq!(reqs[7].header("x-change-reason"), Some("bad release"));
-    assert!(reqs[10].line.starts_with(&format!("POST /v1/deployments/{DEPLOYMENT}/cancel ")));
+    assert!(reqs[10].line.starts_with(&format!("POST /v1/environments/{ENV}/rollback ")));
+    assert_eq!(body(&reqs[10]), json!({"deployment_id": EARLIER}));
+    assert_eq!(reqs[10].header("x-change-reason"), Some("bad release"));
+    assert!(reqs[13].line.starts_with(&format!("POST /v1/deployments/{DEPLOYMENT}/cancel ")));
 }
 
 #[test]

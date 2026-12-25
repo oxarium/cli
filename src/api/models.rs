@@ -476,6 +476,8 @@ pub struct Meta {
     /// Host of the instance's image registry (`REGISTRY_HOST`). Not in the
     /// contract yet: read when the server sends it.
     pub registry_host: Option<String>,
+    /// Where the console is, e.g. `https://console.example.com`. A server older than 0.1.0-rc.4 does not say.
+    pub console_url: Option<String>,
 }
 
 impl Meta {
@@ -682,6 +684,8 @@ pub struct Deployment {
     pub id: String,
     #[serde(default)]
     pub number: u64,
+    #[serde(default)]
+    pub project_id: String,
     #[serde(default)]
     pub environment_id: String,
     pub status: String,

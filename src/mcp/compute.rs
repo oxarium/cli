@@ -18,12 +18,12 @@ use super::tools::{Backend, held};
 use crate::api::compute::{LogQuery, RuntimeUpdate};
 use crate::api::models::{Deployment, Environment, MigrationPlan};
 use crate::api::{Change, Client, Json, MAX_PAGE_SIZE, PageRequest, collect_pages};
-use crate::context::ProjectRef;
+use crate::context::{ProjectRef, approvals_page};
 use crate::deploy::create::{self, Notice};
 use crate::deploy::migrations::{self, MigrationFile};
 use crate::deploy::progress::{self, Follow, Followed};
 use crate::deploy::{config, image};
-use crate::error::{Error, Result};
+use crate::error::{Error, Exit, Result};
 
 /// Longest wait a tool call accepts; agents poll `deploy_status` after that.
 pub const MAX_WAIT_SECONDS: u64 = 120;
@@ -232,20 +232,22 @@ fn plan_value(d: &Json<Deployment>) -> Value {
     })
 }
 
-/// A deployment for an agent. `awaiting_approval` is the held shape.
-pub fn deployment_value(d: &Json<Deployment>) -> Value {
+/// A deployment for an agent. `awaiting_approval` is the held shape; `approval_url` is where a human decides.
+pub fn deployment_value(d: &Json<Deployment>, approval_url: Option<&str>) -> Value {
     let dep = &d.value;
     match dep.status.as_str() {
         "awaiting_approval" => {
             let approval = dep.approval_id.as_deref().unwrap_or("(not reported)");
+            let place = approval_url.map_or_else(|| "in the dashboard".to_owned(), |url| format!("at {url}"));
             json!({
                 "status": "held_for_approval",
                 "applied": false,
                 "approval_id": dep.approval_id,
+                "approval_url": approval_url,
                 "message": format!(
                     "NOT released yet. Deployment #{} is built and planned and waits for human approval {approval}. \
                      Show the user `plan` (images, pending migrations; destructive statements are marked) and tell \
-                     them a workspace owner or admin must approve it in the dashboard. It is released when \
+                     them a workspace owner or admin must approve it {place}. It is released when \
                      approved: do not create the deployment again; deploy_status shows how it goes on.",
                     dep.number
                 ),
@@ -329,15 +331,18 @@ impl Backend {
     /// Follows a deployment for at most `wait_seconds` and reports where it is.
     fn settle(&self, client: &Client, first: Json<Deployment>, wait_seconds: Option<u64>) -> Result<Value> {
         let wait = wait_seconds.unwrap_or(0).min(MAX_WAIT_SECONDS);
-        if wait == 0 {
-            return Ok(deployment_value(&first));
-        }
-        let id = first.value.id.clone();
-        let options = Follow { interval: Duration::from_secs(2), timeout: Duration::from_secs(wait) };
-        let outcome = progress::follow(first, || client.deployment(&id), |_| {}, options, std::thread::sleep)?;
-        Ok(match outcome {
-            Followed::Done(deployment, _) | Followed::TimedOut(deployment) => deployment_value(&deployment),
-        })
+        let deployment = if wait == 0 {
+            first
+        } else {
+            let id = first.value.id.clone();
+            let options = Follow { interval: Duration::from_secs(2), timeout: Duration::from_secs(wait) };
+            match progress::follow(first, || client.deployment(&id), |_| {}, options, std::thread::sleep)? {
+                Followed::Done(deployment, _) | Followed::TimedOut(deployment) => deployment,
+            }
+        };
+        let held = progress::final_exit(&deployment.value) == Some(Exit::HeldForApproval);
+        let approval_url = held.then(|| approvals_page(client, &deployment.value.project_id)).flatten();
+        Ok(deployment_value(&deployment, approval_url.as_deref()))
     }
 
     pub fn deploy_create(&self, args: &DeployCreateArgs) -> Result<Value> {
@@ -664,7 +669,14 @@ mod tests {
             "migrations": {"database_id": "db", "applied_count": 1, "destructive": true, "pending": [
                 {"name": "0002_drop.sql", "destructive": true, "transactional": true,
                  "findings": [{"line": 1, "kind": "drop", "statement": "DROP TABLE legacy"}]}]}}));
-        let value = deployment_value(&d);
+        let page = "https://console.example.com/w/acme/approvals";
+        let value = deployment_value(&d, Some(page));
+        assert_eq!(value["approval_url"], page);
+        assert!(value["message"].as_str().unwrap().contains(page));
+        // An older server does not say where its console is.
+        let value = deployment_value(&d, None);
+        assert_eq!(value["approval_url"], Value::Null);
+        assert!(value["message"].as_str().unwrap().contains("in the dashboard"));
         assert_eq!(value["status"], "held_for_approval");
         assert_eq!(value["applied"], false);
         assert_eq!(value["approval_id"], "0193b5e0-7c1a-7d2e-9f00-00000000000d");
@@ -679,12 +691,12 @@ mod tests {
 
     #[test]
     fn other_states() {
-        assert_eq!(deployment_value(&deployment(json!({"status": "ready"})))["applied"], true);
-        let failed = deployment_value(&deployment(json!({"status": "failed", "status_message": "unhealthy",
-                                                          "status_detail": "web did not answer"})));
+        assert_eq!(deployment_value(&deployment(json!({"status": "ready"})), None)["applied"], true);
+        let failed = json!({"status": "failed", "status_message": "unhealthy", "status_detail": "web did not answer"});
+        let failed = deployment_value(&deployment(failed), None);
         assert_eq!((failed["status"].as_str(), failed["reason"].as_str()), (Some("failed"), Some("unhealthy")));
         assert!(failed["hint"].as_str().unwrap().contains("$PORT"));
-        let running = deployment_value(&deployment(json!({"status": "building"})));
+        let running = deployment_value(&deployment(json!({"status": "building"})), None);
         assert_eq!(running["status"], "in_progress");
         assert_eq!(running["deployment_status"], "building");
         assert!(running["message"].as_str().unwrap().contains("deploy_status"));

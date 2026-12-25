@@ -11,7 +11,7 @@ use crate::api::models::{Deployment, Environment, ServiceRuntime};
 use crate::api::{Client, Json, PageRequest, collect_pages};
 use crate::brand;
 use crate::cli::{DeployArgs, WaitArgs};
-use crate::context::ProjectRef;
+use crate::context::{ProjectRef, approvals_page};
 use crate::deploy::create::{self, Notice};
 use crate::deploy::progress::{self, Follow, Followed};
 use crate::deploy::{config, docker, image};
@@ -79,17 +79,21 @@ pub fn finish(ctx: &Ctx, client: &Client, deployment: Json<Deployment>, wait: &W
         return follow(ctx, client, deployment, wait.timeout, wait.interval);
     }
     // Already held (a promotion that reuses its images): say so, also without waiting.
-    let held = progress::final_exit(&deployment.value) == Some(Exit::HeldForApproval);
+    if progress::final_exit(&deployment.value) == Some(Exit::HeldForApproval) {
+        return Ok(conclude(ctx, client, deployment, Exit::HeldForApproval));
+    }
     if ctx.out.is_json() {
         ctx.out.json_value(&deployment.raw);
-    } else if held {
-        report(ctx, client, &deployment.value, Exit::HeldForApproval);
     } else {
         let d = &deployment.value;
         ctx.out.line(&format!("status     {}", display(&d.status)));
-        ctx.out.note(&format!("Follow it with `{} deployments wait {}`.", brand::BIN_NAME, display(&d.id)));
+        ctx.out.note(&format!(
+            "It is not live yet. Follow it with `{} deployments wait {}`.",
+            brand::BIN_NAME,
+            display(&d.id)
+        ));
     }
-    Ok(if held { Exit::HeldForApproval } else { Exit::Ok })
+    Ok(Exit::Ok)
 }
 
 /// Follows a deployment and reports how it ended.
@@ -114,14 +118,7 @@ pub fn follow(
         std::thread::sleep,
     )?;
     match outcome {
-        Followed::Done(deployment, exit) => {
-            if human {
-                report(ctx, client, &deployment.value, exit);
-            } else {
-                ctx.out.json_value(&deployment.raw);
-            }
-            Ok(exit)
-        }
+        Followed::Done(deployment, exit) => Ok(conclude(ctx, client, deployment, exit)),
         Followed::TimedOut(deployment) => {
             if human {
                 ctx.out.warn(&format!(
@@ -140,8 +137,23 @@ pub fn follow(
     }
 }
 
+/// How a deployment ended, or that it is held. With `--json` a held one gets the key `approval_url`.
+fn conclude(ctx: &Ctx, client: &Client, mut deployment: Json<Deployment>, exit: Exit) -> Exit {
+    let held = exit == Exit::HeldForApproval;
+    let approval_url = held.then(|| approvals_page(client, &deployment.value.project_id)).flatten();
+    if !ctx.out.is_json() {
+        report(ctx, client, &deployment.value, exit, approval_url.as_deref());
+        return exit;
+    }
+    if let (Some(url), Some(raw)) = (approval_url, deployment.raw.as_object_mut()) {
+        raw.insert("approval_url".to_owned(), json!(url));
+    }
+    ctx.out.json_value(&deployment.raw);
+    exit
+}
+
 /// The end of a followed deployment, for people.
-fn report(ctx: &Ctx, client: &Client, d: &Deployment, exit: Exit) {
+fn report(ctx: &Ctx, client: &Client, d: &Deployment, exit: Exit, approval_url: Option<&str>) {
     match exit {
         Exit::Ok => {
             ctx.out.success(&format!("Deployment #{} is ready", d.number));
@@ -159,6 +171,9 @@ fn report(ctx: &Ctx, client: &Client, d: &Deployment, exit: Exit) {
         Exit::HeldForApproval => {
             ctx.out.line(&format!("held       deployment #{} is built and planned; it waits for approval", d.number));
             ctx.out.line(&format!("approval id  {}", display(d.approval_id.as_deref().unwrap_or("(not reported)"))));
+            if let Some(url) = approval_url {
+                ctx.out.line(&format!("approve at   {}", display(url)));
+            }
             for line in progress::plan_lines(d) {
                 ctx.out.line(&line);
             }
