@@ -7,6 +7,7 @@
 mod analytics;
 pub mod billing;
 mod compute;
+mod data_api;
 mod imports;
 mod server;
 mod tools;

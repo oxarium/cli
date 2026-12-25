@@ -147,7 +147,10 @@ pub struct ApprovalResource {
     /// `service.*` only.
     #[serde(default)]
     pub service_id: Option<String>,
-    /// `database.*`, `deployment.*` and `service.*`: what will happen (at most 300 characters).
+    /// `data_api.update` only: every setting as it was asked for.
+    #[serde(default)]
+    pub data_api: Option<Value>,
+    /// `database.*`, `deployment.*`, `service.*` and `data_api.*`: what will happen (at most 300 characters).
     #[serde(default)]
     pub detail: Option<String>,
 }
@@ -181,6 +184,9 @@ impl ApprovalResource {
         }
         if let Some(id) = &self.service_id {
             return format!("service {id}");
+        }
+        if self.data_api.is_some() {
+            return "the Data API".to_owned();
         }
         // Money writes (billing.*, ledger.adjust): what the API says will happen.
         self.detail.clone().unwrap_or_default()

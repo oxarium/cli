@@ -20,6 +20,7 @@ use super::compute::{
     DeployCancelArgs, DeployCreateArgs, DeployListArgs, DeployPromoteArgs, DeployRollbackArgs, DeployStatusArgs,
     EnvArgs, LogsQueryArgs, MigrationApplyArgs, MigrationPlanArgs, ServicesUpdateArgs,
 };
+use super::data_api::{DataApiArgs, DataApiUpdateArgs};
 use super::imports::{CutoverArgs, ImportArgs, ImportStatusArgs};
 use super::tools::{
     ApprovalsListArgs, AuditListArgs, Backend, DbArgs, DbQueryArgs, DbRestoreArgs, EnvCreateArgs, EnvDeleteArgs,
@@ -29,7 +30,7 @@ use crate::brand;
 use crate::error::Result;
 
 pub const INSTRUCTIONS: &str = "\
-Manages projects, environments, environment variables, managed Postgres databases, deployments, services, \
+Manages projects, environments, environment variables, managed Postgres databases and their Data API, deployments, services, \
 logs, domains, migrations, end users and their attributes, balances, payments and analytics of the platform \
 through its API, with the API token configured for this server. \
 Variable values are write-only: they can be set but are never returned. Database passwords are never \
@@ -43,6 +44,8 @@ A deployment that needs approval is built and planned first: deploy_create and d
 to the user; it is released when a human approves it, so never create it again. Images are deployed by \
 digest (image@sha256:...), never by tag. A rollback never undoes a migration. Call db_migration_plan before \
 db_migration_apply; a destructive plan needs allow_destructive after the user agreed. \
+The Data API (/rest/v1) opens tables to browsers under row level security, and every change of it waits for an admin: \
+before data_api_update call data_api_objects, and tell the user what opens and which tables have no policy. \
 migration_import builds a preview from Supabase or Biome and/or Vercel and, by default, asks for the cutover approval \
 when the verification passes; production and DNS change only after a human approves migration_cutover's \
 request. Never report a cutover as done while its status is \"held_for_approval\". \
@@ -221,6 +224,36 @@ impl Server {
     )]
     async fn db_backups(&self, Parameters(args): Parameters<DbArgs>) -> CallToolResult {
         self.call(move |b| b.db_backups(&args)).await
+    }
+
+    #[tool(
+        name = "data_api_info",
+        description = "The project's Data API (/rest/v1): on or off, its address in each environment, the publishable key, \
+                       the settings, and what the advisor finds in one environment, with the SQL that repairs it.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn data_api_info(&self, Parameters(args): Parameters<DataApiArgs>) -> CallToolResult {
+        self.call(move |b| b.data_api_info(&args)).await
+    }
+
+    #[tool(
+        name = "data_api_objects",
+        description = "Tables, views and functions that visitors and signed-in users reach over the Data API in an \
+                       environment, with their policies. While it is off: what switching it on opens.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn data_api_objects(&self, Parameters(args): Parameters<DataApiArgs>) -> CallToolResult {
+        self.call(move |b| b.data_api_objects(&args)).await
+    }
+
+    #[tool(
+        name = "data_api_update",
+        description = "Ask to switch the Data API on or off, or for other settings of it. Always held until an admin \
+                       approves it.",
+        annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = false, open_world_hint = false)
+    )]
+    async fn data_api_update(&self, Parameters(args): Parameters<DataApiUpdateArgs>) -> CallToolResult {
+        self.call(move |b| b.data_api_update(&args)).await
     }
 
     // Annotations are per tool, not per call: with `write: true` this can change data.

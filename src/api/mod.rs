@@ -7,6 +7,7 @@
 pub mod billing;
 mod client;
 pub mod compute;
+mod data_api;
 pub mod databases;
 pub mod imports;
 pub mod models;
