@@ -13,21 +13,21 @@ const base = '/api';
 let client;
 
 /**
- * The SDK, or null while sign-in is off for the project: the platform sets OXARIUM_AUTH_ISSUER,
- * OXARIUM_CLIENT_ID and OXARIUM_SECRET_KEY once it is on.
+ * The SDK, or null while sign-in is off for the project: the platform sets OXARIUM_CLIENT_ID once it
+ * is on, with OXARIUM_API_URL, OXARIUM_SIGN_IN_URL and OXARIUM_SECRET_KEY (a server of 0.1.0-rc.4 or
+ * newer).
  */
 function ox() {
-  client ??=
-    process.env.OXARIUM_AUTH_ISSUER && process.env.OXARIUM_CLIENT_ID
-      ? oxarium({
-          routes: {
-            login: `${base}/auth/login`,
-            callback: `${base}/auth/callback`,
-            logout: `${base}/auth/logout`,
-            checkout: `${base}/billing/checkout`,
-          },
-        })
-      : null;
+  client ??= process.env.OXARIUM_CLIENT_ID
+    ? oxarium({
+        routes: {
+          login: `${base}/auth/login`,
+          callback: `${base}/auth/callback`,
+          logout: `${base}/auth/logout`,
+          checkout: `${base}/billing/checkout`,
+        },
+      })
+    : null;
   return client;
 }
 

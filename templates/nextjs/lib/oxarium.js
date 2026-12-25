@@ -4,12 +4,12 @@ import { ENTITLEMENT } from './product.js';
 let client;
 
 /**
- * The SDK, or null while sign-in is off for the project: the platform sets OXARIUM_AUTH_ISSUER,
- * OXARIUM_CLIENT_ID and OXARIUM_SECRET_KEY once it is on. Made on first use, so `next build`
- * and a project without sign-in run too.
+ * The SDK, or null while sign-in is off for the project: the platform sets OXARIUM_CLIENT_ID once it
+ * is on, with OXARIUM_API_URL, OXARIUM_SIGN_IN_URL and OXARIUM_SECRET_KEY (a server of 0.1.0-rc.4 or
+ * newer). Made on first use, so `next build` and a project without sign-in run too.
  */
 export function ox() {
-  client ??= process.env.OXARIUM_AUTH_ISSUER && process.env.OXARIUM_CLIENT_ID ? oxarium() : null;
+  client ??= process.env.OXARIUM_CLIENT_ID ? oxarium() : null;
   return client;
 }
 

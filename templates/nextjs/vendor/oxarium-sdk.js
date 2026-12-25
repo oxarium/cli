@@ -1,4 +1,4 @@
-// @oxarium/sdk 0.1.0 (f41b9712e756), server part, bundled by `node scripts/vendor-sdk.mjs` in the CLI.
+// @oxarium/sdk 0.2.0 (b57f017fe7eb), server part, bundled by `node scripts/vendor-sdk.mjs` in the CLI.
 // Do not edit. Once @oxarium/sdk is on npm: delete this folder and the alias, then install it.
 
 // ../sdk/src/errors.ts
@@ -33,33 +33,50 @@ function processEnv() {
   const scope = globalThis;
   return scope.process?.env ?? {};
 }
-function origin(value, name) {
+var isLoopback = (url) => url.protocol === "http:" && /^(localhost|127\.\d+\.\d+\.\d+|\[::1\])$/.test(url.hostname);
+function address(value, name) {
   let url;
   try {
     url = new URL(value);
   } catch {
     throw new OxariumError("configuration", `${name} is not a URL: ${value}`);
   }
-  const local = url.hostname === "localhost" || url.hostname === "127.0.0.1";
-  if (url.protocol !== "https:" && !(url.protocol === "http:" && local)) {
+  if (url.protocol !== "https:" && !isLoopback(url)) {
     throw new OxariumError("configuration", `${name} must use https`);
   }
-  if (url.pathname !== "/" || url.search || url.hash || url.username || url.password) {
+  if (url.search || url.hash || url.username || url.password) {
+    throw new OxariumError("configuration", `${name} must be an address without a query or a login`);
+  }
+  return url.origin + url.pathname.replace(/\/+$/, "");
+}
+function origin(value, name) {
+  const found = address(value, name);
+  if (found !== new URL(found).origin) {
     throw new OxariumError("configuration", `${name} must be an origin without a path: ${value}`);
   }
-  return url.origin;
+  return found;
 }
 function resolveConfig(options = {}) {
   const env = options.env ?? processEnv();
-  const issuer = options.issuer ?? env.OXARIUM_AUTH_ISSUER;
+  const recent = (name, given) => {
+    const value = given ?? env[name];
+    if (value) return value;
+    throw new OxariumError(
+      "configuration",
+      `${name} is not set. The server sets it from 0.1.0-rc.4 on, while sign-in is on; an app gets it when it is deployed again`
+    );
+  };
+  const apiUrl = address(recent("OXARIUM_API_URL", options.apiUrl), "apiUrl");
+  const signInUrl = origin(recent("OXARIUM_SIGN_IN_URL", options.signInUrl), "signInUrl");
   const clientId = options.clientId ?? env.OXARIUM_CLIENT_ID;
-  if (!issuer) throw new OxariumError("configuration", "OXARIUM_AUTH_ISSUER is not set");
   if (!clientId) throw new OxariumError("configuration", "OXARIUM_CLIENT_ID is not set");
   const appUrl = options.appUrl ?? env.OXARIUM_URL;
   const fetcher = options.fetch ?? globalThis.fetch;
   const webOrigins = (options.webOrigins ?? []).map((value) => origin(value, "webOrigins"));
   return {
-    issuer: origin(issuer, "issuer"),
+    apiUrl,
+    signInUrl,
+    issuer: `${apiUrl}/auth/v1`,
     clientId,
     secretKey: options.secretKey ?? env.OXARIUM_SECRET_KEY,
     appUrl: appUrl ? origin(appUrl, "appUrl") : void 0,
@@ -202,7 +219,8 @@ async function send(config, input, init) {
   }
 }
 async function api(config, method, path, request = {}) {
-  const url = new URL(path, config.issuer);
+  if (/\/\.\.?(\/|$)/.test(path)) throw new OxariumError("not_found", "no such id", { status: 404 });
+  const url = new URL(config.apiUrl + path);
   for (const [name, value] of Object.entries(request.query ?? {})) {
     if (value !== void 0) url.searchParams.set(name, String(value));
   }
@@ -222,6 +240,111 @@ async function api(config, method, path, request = {}) {
   return await response.json();
 }
 var segment = (value) => encodeURIComponent(value);
+
+// ../sdk/src/jwt.ts
+var ACCESS_AUDIENCE = "authenticated";
+var JWKS_TTL = 10 * 6e4;
+var REFETCH_INTERVAL = 6e4;
+var MAX_TOKEN_LENGTH = 16384;
+var invalid = (reason, cause) => new OxariumError("invalid_token", `invalid token: ${reason}`, { cause });
+function json(part, what) {
+  try {
+    const value = JSON.parse(text(fromBase64(part)));
+    if (value && typeof value === "object" && !Array.isArray(value)) return value;
+  } catch {
+  }
+  throw invalid(`${what} is not a JSON object`);
+}
+function createTokenCheck(options) {
+  const fetcher = options.fetch ?? ((input, init) => fetch(input, init));
+  const now = options.now ?? Date.now;
+  const skew = options.clockSkew ?? 30;
+  const keys = /* @__PURE__ */ new Map();
+  let fetchedAt = -Infinity;
+  let pending;
+  async function load() {
+    let body;
+    try {
+      const response = await fetcher(`${options.issuer}/.well-known/jwks.json`, {
+        headers: { accept: "application/json" },
+        redirect: "error"
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      body = await response.json();
+    } catch (cause) {
+      throw new OxariumError("network", "could not fetch the signing keys", { cause });
+    }
+    const next = /* @__PURE__ */ new Map();
+    for (const jwk of body.keys ?? []) {
+      if (!jwk.kid || jwk.kty !== "EC" || jwk.crv !== "P-256" || !jwk.x || !jwk.y) continue;
+      if (jwk.use && jwk.use !== "sig") continue;
+      try {
+        next.set(
+          jwk.kid,
+          await crypto.subtle.importKey(
+            "jwk",
+            { kty: "EC", crv: "P-256", x: jwk.x, y: jwk.y },
+            { name: "ECDSA", namedCurve: "P-256" },
+            false,
+            ["verify"]
+          )
+        );
+      } catch {
+      }
+    }
+    keys.clear();
+    for (const [kid, key] of next) keys.set(kid, key);
+    fetchedAt = now();
+  }
+  function refresh() {
+    pending ??= load().finally(() => pending = void 0);
+    return pending;
+  }
+  async function keyFor(kid) {
+    if (now() - fetchedAt > JWKS_TTL) await refresh();
+    let key = keys.get(kid);
+    if (!key && now() - fetchedAt >= REFETCH_INTERVAL) {
+      await refresh();
+      key = keys.get(kid);
+    }
+    if (!key) throw invalid("signed with an unknown key");
+    return key;
+  }
+  return async (token, audience) => {
+    if (typeof token !== "string" || token.length > MAX_TOKEN_LENGTH) throw invalid("malformed");
+    const parts = token.split(".");
+    if (parts.length !== 3 || parts.some((part) => !part)) throw invalid("malformed");
+    const [head, body, signature] = parts;
+    const header2 = json(head, "header");
+    if (header2.alg !== "ES256") throw invalid("algorithm is not ES256");
+    if (typeof header2.kid !== "string" || !header2.kid) throw invalid("no key id");
+    if (header2.crit !== void 0) throw invalid("unsupported critical header");
+    const key = await keyFor(header2.kid);
+    let signed;
+    try {
+      signed = await crypto.subtle.verify(
+        { name: "ECDSA", hash: "SHA-256" },
+        key,
+        fromBase64(signature),
+        utf8(`${head}.${body}`)
+      );
+    } catch (cause) {
+      throw invalid("signature unreadable", cause);
+    }
+    if (!signed) throw invalid("signature mismatch");
+    const claims = json(body, "payload");
+    const seconds = now() / 1e3;
+    if (claims.iss !== options.issuer) throw invalid("wrong issuer");
+    const audiences = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
+    if (!audiences.includes(audience)) throw invalid("wrong audience");
+    if (audiences.length > 1 && claims.azp !== audience) throw invalid("wrong audience");
+    if (typeof claims.exp !== "number" || claims.exp + skew <= seconds) throw invalid("expired");
+    if (typeof claims.nbf === "number" && claims.nbf - skew > seconds) throw invalid("not valid yet");
+    if (typeof claims.iat === "number" && claims.iat - skew > seconds) throw invalid("issued in the future");
+    if (typeof claims.sub !== "string" || !claims.sub) throw invalid("no subject");
+    return claims;
+  };
+}
 
 // ../sdk/src/seal.ts
 var VERSION = "v1";
@@ -272,6 +395,14 @@ var SESSION_MAX_AGE = 30 * 24 * 3600;
 var TRANSACTION_MAX_AGE = 600;
 var REFRESH_BEFORE = 60;
 var REFRESH_SHARE = 3e4;
+function issuedElsewhere(token, issuer) {
+  try {
+    const claims = JSON.parse(text(fromBase64(token.split(".")[1] ?? "")));
+    return typeof claims.iss === "string" && claims.iss !== issuer;
+  } catch {
+    return false;
+  }
+}
 var headersOnly = (input) => !(input instanceof Request) && !("req" in input) && typeof input.get === "function";
 var toRequest = (input) => {
   if (input instanceof Request) return input;
@@ -300,7 +431,7 @@ function safeReturnTo(value, fallback, origins = []) {
     return fallback;
   }
 }
-function createAuth(config, verifier, balances) {
+function createAuth(config, check, balances) {
   let sealers;
   const seal = () => {
     const key = requireSecretKey(config);
@@ -323,23 +454,36 @@ function createAuth(config, verifier, balances) {
   const appUrl = (request) => config.appUrl ?? new URL(request.url).origin;
   const absolute = (request, target) => target.startsWith("/") ? appUrl(request) + target : target;
   const now = () => Math.floor(config.now() / 1e3);
-  async function token(parameters) {
-    const secret = requireSecretKey(config);
+  async function oauth(path, parameters) {
     const form = (value) => encodeURIComponent(value).replace(/%20/g, "+");
-    const response = await send(config, `${config.issuer}/token`, {
+    return send(config, `${config.issuer}/oauth/${path}`, {
       method: "POST",
       headers: {
         accept: "application/json",
         "content-type": "application/x-www-form-urlencoded",
-        authorization: `Basic ${base64(utf8(`${form(config.clientId)}:${form(secret)}`))}`
+        authorization: `Basic ${base64(utf8(`${form(config.clientId)}:${form(requireSecretKey(config))}`))}`
       },
-      body: new URLSearchParams({ ...parameters, client_id: config.clientId }).toString()
+      body: new URLSearchParams(parameters).toString()
     });
+  }
+  async function token(parameters) {
+    const response = await oauth("token", parameters);
     if (!response.ok) return fail(response);
     return await response.json();
   }
   async function sessionCookies(session, previous) {
     return chunked(SESSION_COOKIE, await seal().session.seal(session), SESSION_MAX_AGE, previous);
+  }
+  async function renew(session) {
+    try {
+      const tokens = await token({ grant_type: "refresh_token", refresh_token: session.rt });
+      return tokens.access_token ? { ...session, at: tokens.access_token, rt: tokens.refresh_token ?? session.rt } : null;
+    } catch (error) {
+      if (error instanceof OxariumError && error.status >= 400 && error.status < 500 && error.status !== 429) {
+        return null;
+      }
+      throw error;
+    }
   }
   const refreshes = /* @__PURE__ */ new Map();
   function refresh(session) {
@@ -347,23 +491,9 @@ function createAuth(config, verifier, balances) {
     const known = refreshes.get(key);
     if (known) return known.result;
     const result = (async () => {
-      let tokens;
-      try {
-        tokens = await token({ grant_type: "refresh_token", refresh_token: key });
-      } catch (error) {
-        if (error instanceof OxariumError && error.status >= 400 && error.status < 500 && error.status !== 429) {
-          return null;
-        }
-        throw error;
-      }
-      if (!tokens.access_token) return null;
-      const claims = await verifier.verify(tokens.access_token);
-      return {
-        at: tokens.access_token,
-        rt: tokens.refresh_token ?? key,
-        exp: claims.exp,
-        profile: session.profile
-      };
+      let renewed = await renew(session);
+      if (renewed && issuedElsewhere(renewed.at, config.issuer)) renewed = await renew(renewed);
+      return renewed && { ...renewed, exp: (await check(renewed.at, ACCESS_AUDIENCE)).exp };
     })();
     refreshes.set(key, { result, at: config.now() });
     result.catch(() => refreshes.delete(key));
@@ -377,12 +507,13 @@ function createAuth(config, verifier, balances) {
     const cookies = readCookies(request.headers.get("cookie"));
     let session = await seal().session.open(readChunked(SESSION_COOKIE, cookies));
     if (!session || typeof session.at !== "string") return null;
-    if (session.exp - now() < REFRESH_BEFORE && session.rt && !headersOnly(input)) {
+    const elsewhere = issuedElsewhere(session.at, config.issuer);
+    if ((elsewhere || session.exp - now() < REFRESH_BEFORE) && session.rt && !headersOnly(input)) {
       let renewed;
       try {
         renewed = await refresh(session);
       } catch (error) {
-        if (session.exp <= now()) throw error;
+        if (elsewhere || session.exp <= now()) throw error;
         renewed = session;
       }
       if (!renewed) {
@@ -395,7 +526,7 @@ function createAuth(config, verifier, balances) {
       }
     }
     try {
-      return { session, claims: await verifier.verify(session.at) };
+      return { session, claims: await check(session.at, ACCESS_AUDIENCE) };
     } catch (error) {
       if (error instanceof OxariumError && error.code === "invalid_token") {
         setCookies(input, clearChunked(SESSION_COOKIE, cookies));
@@ -432,6 +563,26 @@ function createAuth(config, verifier, balances) {
     );
     return new OxariumError("signed_out", "not signed in", { status: 401, response });
   }
+  let discovered;
+  async function authorizationEndpoint(app) {
+    if (!isLoopback(new URL(app))) return new URL(`${config.signInUrl}/oauth/authorize`);
+    discovered ??= discover().catch((error) => {
+      discovered = void 0;
+      throw error;
+    });
+    return new URL(await discovered);
+  }
+  async function discover() {
+    const response = await send(config, `${config.issuer}/.well-known/openid-configuration`, {
+      headers: { accept: "application/json" }
+    });
+    if (!response.ok) return fail(response);
+    const found = await response.json();
+    if (found.issuer !== config.issuer || !found.authorization_endpoint) {
+      throw new OxariumError("configuration", `the server names ${found.issuer} as the issuer, not ${config.issuer}`);
+    }
+    return found.authorization_endpoint;
+  }
   const auth = {
     login(options = {}) {
       return async (input) => {
@@ -444,8 +595,8 @@ function createAuth(config, verifier, balances) {
           returnTo: safeReturnTo(url.searchParams.get("return_to"), config.routes.home, config.webOrigins),
           redirectUri: appUrl(request) + config.routes.callback
         };
-        const authorize = new URL(`${config.issuer}/authorize`);
-        authorize.search = new URLSearchParams({
+        const authorize = await authorizationEndpoint(appUrl(request));
+        const parameters = {
           response_type: "code",
           client_id: config.clientId,
           redirect_uri: transaction.redirectUri,
@@ -456,7 +607,8 @@ function createAuth(config, verifier, balances) {
           code_challenge_method: "S256",
           ...options.prompt ? { prompt: options.prompt } : {},
           ...options.loginHint ? { login_hint: options.loginHint } : {}
-        }).toString();
+        };
+        for (const [name, value] of Object.entries(parameters)) authorize.searchParams.set(name, value);
         return redirect(authorize.href, [
           cookie(TRANSACTION_COOKIE, await seal().transaction.seal(transaction), TRANSACTION_MAX_AGE)
         ]);
@@ -476,6 +628,7 @@ function createAuth(config, verifier, balances) {
         const transaction = await seal().transaction.open(cookies.get(TRANSACTION_COOKIE));
         const state = url.searchParams.get("state") ?? "";
         if (!transaction || !state || !timingSafeEqual(state, transaction.state)) return failed("invalid_state");
+        if (url.searchParams.get("iss") !== config.issuer) return failed("invalid_issuer");
         const refused = url.searchParams.get("error");
         if (refused) return failed(/^[a-z_]{1,40}$/.test(refused) ? refused : "sign_in_failed");
         const code = url.searchParams.get("code");
@@ -490,8 +643,8 @@ function createAuth(config, verifier, balances) {
           });
           if (!tokens.access_token || !tokens.id_token) return failed("sign_in_failed");
           const [id, access] = await Promise.all([
-            verifier.verify(tokens.id_token),
-            verifier.verify(tokens.access_token)
+            check(tokens.id_token, config.clientId),
+            check(tokens.access_token, ACCESS_AUDIENCE)
           ]);
           if (typeof id.nonce !== "string" || !timingSafeEqual(id.nonce, transaction.nonce)) {
             return failed("invalid_state");
@@ -528,17 +681,9 @@ function createAuth(config, verifier, balances) {
         const cookies = readCookies(request.headers.get("cookie"));
         const session = await seal().session.open(readChunked(SESSION_COOKIE, cookies));
         if (session?.rt) {
-          const form = (value) => encodeURIComponent(value).replace(/%20/g, "+");
-          await send(config, `${config.issuer}/revoke`, {
-            method: "POST",
-            headers: {
-              "content-type": "application/x-www-form-urlencoded",
-              authorization: `Basic ${base64(utf8(`${form(config.clientId)}:${form(requireSecretKey(config))}`))}`
-            },
-            body: new URLSearchParams({ token: session.rt, token_type_hint: "refresh_token" }).toString()
-          }).catch(() => void 0);
+          await oauth("revoke", { token: session.rt, token_type_hint: "refresh_token" }).catch(() => void 0);
         }
-        const end = new URL(`${config.issuer}/logout`);
+        const end = new URL(`${config.signInUrl}/logout`);
         end.search = new URLSearchParams({
           client_id: config.clientId,
           post_logout_redirect_uri: absolute(request, config.routes.home)
@@ -600,113 +745,6 @@ function redirect(location, cookies = [], status = 302) {
   const headers = new Headers({ location, "cache-control": "no-store" });
   for (const value of cookies) headers.append("set-cookie", value);
   return new Response(null, { status, headers });
-}
-
-// ../sdk/src/jwt.ts
-var JWKS_TTL = 10 * 6e4;
-var REFETCH_INTERVAL = 6e4;
-var MAX_TOKEN_LENGTH = 16384;
-var invalid = (reason, cause) => new OxariumError("invalid_token", `invalid token: ${reason}`, { cause });
-function json(part, what) {
-  try {
-    const value = JSON.parse(text(fromBase64(part)));
-    if (value && typeof value === "object" && !Array.isArray(value)) return value;
-  } catch {
-  }
-  throw invalid(`${what} is not a JSON object`);
-}
-function createVerifier(options) {
-  const fetcher = options.fetch ?? ((input, init) => fetch(input, init));
-  const now = options.now ?? Date.now;
-  const skew = options.clockSkew ?? 30;
-  const keys = /* @__PURE__ */ new Map();
-  let fetchedAt = -Infinity;
-  let pending;
-  async function load() {
-    let body;
-    try {
-      const response = await fetcher(`${options.issuer}/.well-known/jwks.json`, {
-        headers: { accept: "application/json" },
-        redirect: "error"
-      });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      body = await response.json();
-    } catch (cause) {
-      throw new OxariumError("network", "could not fetch the signing keys", { cause });
-    }
-    const next = /* @__PURE__ */ new Map();
-    for (const jwk of body.keys ?? []) {
-      if (!jwk.kid || jwk.kty !== "EC" || jwk.crv !== "P-256" || !jwk.x || !jwk.y) continue;
-      if (jwk.use && jwk.use !== "sig") continue;
-      try {
-        next.set(
-          jwk.kid,
-          await crypto.subtle.importKey(
-            "jwk",
-            { kty: "EC", crv: "P-256", x: jwk.x, y: jwk.y },
-            { name: "ECDSA", namedCurve: "P-256" },
-            false,
-            ["verify"]
-          )
-        );
-      } catch {
-      }
-    }
-    keys.clear();
-    for (const [kid, key] of next) keys.set(kid, key);
-    fetchedAt = now();
-  }
-  function refresh() {
-    pending ??= load().finally(() => pending = void 0);
-    return pending;
-  }
-  async function keyFor(kid) {
-    if (now() - fetchedAt > JWKS_TTL) await refresh();
-    let key = keys.get(kid);
-    if (!key && now() - fetchedAt >= REFETCH_INTERVAL) {
-      await refresh();
-      key = keys.get(kid);
-    }
-    if (!key) throw invalid("signed with an unknown key");
-    return key;
-  }
-  return {
-    async verify(token) {
-      if (typeof token !== "string" || token.length > MAX_TOKEN_LENGTH) throw invalid("malformed");
-      const parts = token.split(".");
-      if (parts.length !== 3 || parts.some((part) => !part)) throw invalid("malformed");
-      const [head, body, signature] = parts;
-      const header2 = json(head, "header");
-      if (header2.alg !== "ES256") throw invalid("algorithm is not ES256");
-      if (typeof header2.kid !== "string" || !header2.kid) throw invalid("no key id");
-      if (header2.crit !== void 0) throw invalid("unsupported critical header");
-      const key = await keyFor(header2.kid);
-      let signed;
-      try {
-        signed = await crypto.subtle.verify(
-          { name: "ECDSA", hash: "SHA-256" },
-          key,
-          fromBase64(signature),
-          utf8(`${head}.${body}`)
-        );
-      } catch (cause) {
-        throw invalid("signature unreadable", cause);
-      }
-      if (!signed) throw invalid("signature mismatch");
-      const claims = json(body, "payload");
-      const seconds = now() / 1e3;
-      if (claims.iss !== options.issuer) throw invalid("wrong issuer");
-      const audience = claims.aud;
-      const audiences = Array.isArray(audience) ? audience : [audience];
-      if (!audiences.includes(options.audience)) throw invalid("wrong audience");
-      if (audiences.length > 1 && claims.azp !== options.audience) throw invalid("wrong audience");
-      if (typeof claims.exp !== "number" || claims.exp + skew <= seconds) throw invalid("expired");
-      if (typeof claims.nbf === "number" && claims.nbf - skew > seconds) throw invalid("not valid yet");
-      if (typeof claims.iat === "number" && claims.iat - skew > seconds) throw invalid("issued in the future");
-      if (typeof claims.sub !== "string" || !claims.sub) throw invalid("no subject");
-      return claims;
-    }
-  };
 }
 
 // ../sdk/src/types.ts
@@ -855,7 +893,13 @@ function createAnalytics(config) {
       if (!EVENT_NAME.test(name)) return false;
       try {
         await api(config, "POST", "/v1/events", {
-          body: { name, user_id: options.user === void 0 ? void 0 : userId(options.user) }
+          body: {
+            name,
+            user_id: options.user === void 0 ? void 0 : userId(options.user),
+            props: options.props,
+            revenue_minor: options.revenue?.minor,
+            currency: options.revenue?.currency
+          }
         });
         return true;
       } catch {
@@ -894,17 +938,21 @@ function createWebhookVerifier(options) {
   let loadedAt = -Infinity;
   let pending;
   const pinned = options.keys;
+  const given = options.environment ?? (options.env ?? globalThis.process?.env)?.OXARIUM_ENVIRONMENT_KIND;
+  const kind = given === "production" || given === "preview" ? given : void 0;
   async function load() {
     let list2;
     if (pinned) {
       list2 = pinned;
     } else {
-      if (!options.issuer || !options.clientId) {
-        throw new OxariumError("configuration", "webhooks need keys, or an issuer and a client id");
+      if (!options.apiUrl) {
+        throw new OxariumError("configuration", "webhooks need keys, or the address to read them from (apiUrl)");
       }
       try {
-        const url = `${options.issuer}/.well-known/oxarium-webhook-keys/${encodeURIComponent(options.clientId)}`;
-        const response = await fetcher(url, { headers: { accept: "application/json" }, redirect: "error" });
+        const response = await fetcher(`${options.apiUrl}/.well-known/oxarium-webhook-keys`, {
+          headers: { accept: "application/json" },
+          redirect: "error"
+        });
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const body = await response.json();
         list2 = Array.isArray(body) ? body : body.keys ?? [];
@@ -934,6 +982,12 @@ function createWebhookVerifier(options) {
   }
   return {
     async verify(body, headers) {
+      if (!kind) {
+        throw new OxariumError(
+          "configuration",
+          given ? `unknown environment kind: ${given}` : "webhooks need the environment kind (OXARIUM_ENVIRONMENT_KIND)"
+        );
+      }
       const raw = typeof body === "string" ? utf8(body) : new Uint8Array(body);
       if (raw.length > MAX_BODY) throw refuse("body too large");
       const eventId = header(headers, "x-event-id");
@@ -968,6 +1022,7 @@ function createWebhookVerifier(options) {
       }
       if (!event || typeof event !== "object" || typeof event.type !== "string") throw refuse("not an event");
       if (event.id !== eventId) throw refuse("event id mismatch");
+      if (event.environment !== kind) throw refuse("environment mismatch");
       return event;
     }
   };
@@ -1017,18 +1072,14 @@ function webhookHandler(verifier, handlers, store = memoryEventStore()) {
 // ../sdk/src/index.ts
 function oxarium(options = {}) {
   const config = resolveConfig(options);
-  const verifier = createVerifier({
-    issuer: config.issuer,
-    audience: config.clientId,
-    fetch: config.fetch,
-    now: config.now
-  });
+  const check = createTokenCheck({ issuer: config.issuer, fetch: config.fetch, now: config.now });
   const ledger = createLedger(config);
-  const auth = createAuth(config, verifier, (id) => ledger.balances(id));
+  const auth = createAuth(config, check, (id) => ledger.balances(id));
   const webhooks = createWebhookVerifier({
-    issuer: config.issuer,
-    clientId: config.clientId,
+    apiUrl: config.apiUrl,
     keys: options.webhookKeys,
+    environment: options.environment,
+    env: options.env,
     fetch: config.fetch,
     now: config.now
   });
@@ -1045,7 +1096,7 @@ function oxarium(options = {}) {
         return (input) => handle(input instanceof Request ? input : input.req.raw);
       }
     },
-    verifyToken: (token) => verifier.verify(token)
+    verifyToken: (token) => check(token, ACCESS_AUDIENCE)
   };
 }
 export {

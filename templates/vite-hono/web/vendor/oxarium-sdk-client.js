@@ -1,4 +1,4 @@
-// @oxarium/sdk 0.1.0 (f41b9712e756), browser part, bundled by `node scripts/vendor-sdk.mjs` in the CLI.
+// @oxarium/sdk 0.2.0 (b57f017fe7eb), browser part, bundled by `node scripts/vendor-sdk.mjs` in the CLI.
 // Do not edit. Once @oxarium/sdk is on npm: delete this folder and the alias, then install it.
 
 // ../sdk/src/client.ts
