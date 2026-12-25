@@ -8,6 +8,7 @@ mod attributes;
 mod audit;
 mod auth;
 mod billing;
+pub mod data_api;
 pub mod db;
 mod deploy;
 mod deployments;
@@ -143,6 +144,7 @@ pub fn run(cli: Cli, out: Output) -> Result<Exit> {
         Command::Ledger(cmd) => ledger::run(&ctx, cmd),
         Command::Billing(cmd) => billing::run(&ctx, cmd),
         Command::Analytics(args) => analytics::run(&ctx, &args),
+        Command::DataApi(cmd) => data_api::run(&ctx, cmd),
         Command::Db(args) => db::run(&ctx, args),
         Command::Deploy(args) => deploy::run(&ctx, args),
         Command::Deployments(cmd) => deployments::run(&ctx, cmd),

@@ -3,8 +3,8 @@
 [![ci](https://github.com/oxarium/cli/actions/workflows/ci.yml/badge.svg)](https://github.com/oxarium/cli/actions/workflows/ci.yml)
 
 `oxa` operates Oxarium from a terminal, a script or an AI agent: sign in, link a directory to a
-project, deploy, follow logs, manage databases (with a local tunnel), domains, variables and
-imports. `oxa mcp` offers the same operations to MCP clients such as Claude Code and Cursor. It uses
+project, deploy, follow logs, manage databases (with a local tunnel) and their Data API, domains,
+variables and imports. `oxa mcp` offers the same operations to MCP clients such as Claude Code and Cursor. It uses
 the same public API as the dashboard, with an API token. `deploy-action/` is the GitHub Action.
 
 **Status:** early development, with a trial release, v0.1.0-rc.4. APIs, configuration and the
