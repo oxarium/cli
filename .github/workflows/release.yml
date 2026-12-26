@@ -1,9 +1,9 @@
 # Release builds (owner decision 2026-12-14: release binaries come from GitHub Actions only).
 # `oxa` runs on users' machines: a matrix of targets, published as release assets only.
-# - workflow_dispatch: Linux targets only, uploaded as artifacts. Publishes nothing.
-# - tag v*: also macOS and Windows (10x/2x minutes on a private repo), and a release with
-#   install.sh, which installs that version. A version with a suffix (v0.1.0-rc.1) is a pre-release:
-#   releases/latest, which the documented one-line install follows, keeps the last plain version.
+# - workflow_dispatch: the builds of a release, uploaded as artifacts. Publishes nothing.
+# - tag v*: a release with them and install.sh, which installs that version. A version with a suffix
+#   (v0.1.0-rc.1) is a pre-release: releases/latest, which the documented one-line install follows,
+#   keeps the last plain version.
 # Native code: aws-lc-sys needs cmake and a C compiler; zstd-sys a C compiler.
 # Actions are pinned by commit SHA; only GITHUB_TOKEN is used.
 name: release
@@ -53,20 +53,14 @@ jobs:
           - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04,  ext: "", zig: true }
           # Both Mac targets in one job: GitHub has few Macs, and either kind builds for the other. What
           # the programs run on comes from the deployment target of rustc, not from the runner.
-          - { target: aarch64-apple-darwin x86_64-apple-darwin, os: macos-26, ext: "", tag_only: true }
-          - { target: x86_64-pc-windows-msvc,     os: windows-2025,  ext: ".exe", tag_only: true }
+          - { target: aarch64-apple-darwin x86_64-apple-darwin, os: macos-26, ext: "" }
+          - { target: x86_64-pc-windows-msvc,     os: windows-2025,  ext: ".exe" }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
-      - name: Skip the 10x/2x runners outside version tags
-        if: matrix.tag_only && !startsWith(github.ref, 'refs/tags/v')
-        # bash on every runner: PowerShell on Windows has no `exit` command after `&&`.
-        shell: bash
-        run: echo "tag-only target, skipped"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        if: ${{ !matrix.tag_only || startsWith(github.ref, 'refs/tags/v') }}
+      # bash on every runner: PowerShell on Windows has no `exit` command after `&&`.
       - name: Toolchain
-        if: ${{ !matrix.tag_only || startsWith(github.ref, 'refs/tags/v') }}
         shell: bash
         run: |
           rustup toolchain install "$RUST_VERSION" --profile minimal
@@ -75,17 +69,14 @@ jobs:
           if [ "${{ runner.os }}" = Linux ]; then sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools cmake; fi
           if [ "${{ matrix.zig }}" = true ]; then pip install ziglang==0.14.* && cargo install --locked cargo-zigbuild; fi
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        if: ${{ !matrix.tag_only || startsWith(github.ref, 'refs/tags/v') }}
         with: { key: "${{ matrix.target }}" }
       - name: Build (opt-level z, fat LTO, strip)
-        if: ${{ !matrix.tag_only || startsWith(github.ref, 'refs/tags/v') }}
         shell: bash
         run: |
           set -euo pipefail
           build=build; [ "${{ matrix.zig }}" = true ] && build=zigbuild
           for target in ${{ matrix.target }}; do cargo "$build" --release --locked --target "$target" --bin oxa; done
       - name: Package
-        if: ${{ !matrix.tag_only || startsWith(github.ref, 'refs/tags/v') }}
         shell: bash
         run: |
           set -euo pipefail
@@ -102,7 +93,6 @@ jobs:
           done
           if [ "${{ matrix.target }}" = x86_64-unknown-linux-musl ]; then cp LICENSE dist/; fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: ${{ !matrix.tag_only || startsWith(github.ref, 'refs/tags/v') }}
         with: { name: "oxa-${{ matrix.target }}", path: dist/ }
 
   publish:
