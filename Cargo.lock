@@ -693,6 +693,7 @@ dependencies = [
  "ignore",
  "rmcp",
  "rpassword",
+ "rustix",
  "rustls",
  "schemars",
  "serde",

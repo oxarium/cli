@@ -1,5 +1,7 @@
 //! What asks this program to stop while it holds something open.
 
+use crate::error::Exit;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Signal {
     /// Ctrl-C.
@@ -21,6 +23,17 @@ impl Signal {
             #[cfg(unix)]
             Self::Hangup => "hangup",
         }
+    }
+
+    /// What a shell says of a program that this has ended: 128 and the number of the signal.
+    pub fn exit(self) -> Exit {
+        Exit::Process(match self {
+            Self::Interrupt => 130,
+            #[cfg(unix)]
+            Self::Terminate => 143,
+            #[cfg(unix)]
+            Self::Hangup => 129,
+        })
     }
 }
 

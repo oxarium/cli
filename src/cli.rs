@@ -11,6 +11,7 @@ const AFTER_HELP: &str = "\
 Exit codes: 0 ok, 1 error, 2 usage, 3 unauthenticated/forbidden, 4 not found,
 5 conflict/validation, 6 rate limited, 10 held for approval,
 11 rejected, 12 expired (approvals wait, and a deployment whose approval was).
+exec ends with the exit code of the command that it ran.
 
 Environment: OXA_TOKEN, OXA_API_URL override the stored login. OXA_CA_FILE trusts the CA
 in that PEM file (a server with a certificate of its own) instead of the built-in roots.
@@ -148,6 +149,8 @@ pub enum Command {
     /// Cron services: past runs, or run one now
     #[command(subcommand)]
     Cron(CronCmd),
+    /// Run a command in a service, or open a terminal in it
+    Exec(Box<ExecArgs>),
     /// Runtime logs of an environment
     Logs(LogsArgs),
     /// Custom domains of an environment
@@ -708,6 +711,54 @@ impl LogStreamArg {
             Self::Build => "build",
         }
     }
+}
+
+const EXEC_HELP: &str = "\
+Examples:
+  oxa exec web                                   a terminal
+  oxa exec web -- php artisan migrate --force    one command
+  oxa exec -i web -- psql < dump.sql             with input
+  oxa exec -e PASSWORD web -- ./reset.sh         with the value that PASSWORD has here
+
+The audit log keeps the command, but no variable's value and no input: passwords belong there.
+On production a person approves the command first, and an API token gets no terminal.
+
+The exit code is the command's own, 124 when --timeout has stopped it and 127 when the
+container has no such program.";
+
+#[derive(Debug, Args)]
+#[command(after_help = EXEC_HELP)]
+pub struct ExecArgs {
+    /// Service to run it in [default: the only one]
+    pub service: Option<String>,
+    /// The program and its arguments; no shell reads them [default: a shell]
+    #[arg(last = true)]
+    pub command: Vec<String>,
+    /// A variable for the command: NAME=VALUE, or NAME for the value that it has here (repeatable)
+    // Checked by the command, because clap would print the value.
+    #[arg(short = 'e', long = "var", value_name = "NAME[=VALUE]")]
+    pub variables: Vec<String>,
+    /// Pass on what comes in on stdin
+    #[arg(short = 'i', long)]
+    pub stdin: bool,
+    /// No terminal, although this runs in one
+    #[arg(short = 'T', long)]
+    pub no_tty: bool,
+    /// Stop the command after this long [default: 1m on production and with --json, else never]
+    #[arg(long, value_name = "DURATION", value_parser = parse_time_limit)]
+    pub timeout: Option<Duration>,
+    /// Instance to run it in [default: the first that runs]
+    #[arg(long, value_name = "ID", value_parser = parse_uuid)]
+    pub instance: Option<String>,
+    /// Wait until somebody has approved it, then run it [default on a terminal]
+    #[arg(long, overrides_with = "no_wait")]
+    pub wait: bool,
+    /// Return at once when it needs an approval
+    #[arg(long)]
+    pub no_wait: bool,
+    /// Run what a human has approved (sends X-Approval-Id)
+    #[arg(long, value_name = "APPROVAL_ID", value_parser = parse_uuid)]
+    pub approval: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -1816,6 +1867,14 @@ pub struct AnalyticsArgs {
 /// `10m`, `90s`, `1h30m`; a bare number is seconds.
 pub fn parse_duration(s: &str) -> Result<Duration, String> {
     crate::timeutil::parse_duration(s)
+}
+
+/// A duration of at least a second.
+fn parse_time_limit(s: &str) -> Result<Duration, String> {
+    match parse_duration(s)? {
+        limit if limit < Duration::from_secs(1) => Err("at least 1s".to_owned()),
+        limit => Ok(limit),
+    }
 }
 
 fn parse_uuid(s: &str) -> Result<String, String> {

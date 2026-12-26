@@ -17,6 +17,7 @@ mod deployments;
 mod domains;
 mod enduser_auth;
 mod envs;
+mod exec;
 pub mod imports;
 mod init;
 mod ledger;
@@ -155,6 +156,7 @@ pub fn run(cli: Cli, out: Output) -> Result<Exit> {
         Command::Rollback { to, wait } => deployments::rollback(&ctx, to.as_deref(), &wait),
         Command::Services(cmd) => services::run(&ctx, cmd),
         Command::Cron(cmd) => services::cron(&ctx, cmd),
+        Command::Exec(args) => exec::run(&ctx, *args),
         Command::Logs(args) => logs::run(&ctx, args),
         Command::Domains(cmd) => domains::run(&ctx, cmd),
         Command::Migrations(cmd) => migrations::run(&ctx, cmd),

@@ -12,23 +12,37 @@ use serde_json::{Value, json};
 /// Process exit codes. Stable: agents and scripts depend on them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Exit {
-    Ok = 0,
-    Error = 1,
-    Usage = 2,
-    Auth = 3,
-    NotFound = 4,
-    Invalid = 5,
-    RateLimited = 6,
-    HeldForApproval = 10,
+    Ok,
+    Error,
+    Usage,
+    Auth,
+    NotFound,
+    Invalid,
+    RateLimited,
+    HeldForApproval,
     /// `approvals wait`: a human rejected the request.
-    Rejected = 11,
+    Rejected,
     /// `approvals wait`: the request expired undecided.
-    Expired = 12,
+    Expired,
+    /// `exec`: the one of the command.
+    Process(u8),
 }
 
 impl Exit {
     pub fn code(self) -> u8 {
-        self as u8
+        match self {
+            Self::Ok => 0,
+            Self::Error => 1,
+            Self::Usage => 2,
+            Self::Auth => 3,
+            Self::NotFound => 4,
+            Self::Invalid => 5,
+            Self::RateLimited => 6,
+            Self::HeldForApproval => 10,
+            Self::Rejected => 11,
+            Self::Expired => 12,
+            Self::Process(code) => code,
+        }
     }
 }
 

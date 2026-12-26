@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use super::{Ctx, page_request};
+use super::{Ctx, exec, page_request};
 use crate::api::models::Approval;
 use crate::api::{Client, Json, collect_pages};
 use crate::brand;
@@ -149,6 +149,16 @@ fn approval_fields(a: &Approval) -> Vec<(&'static str, String)> {
     }
     if let Some(detail) = &a.resource.detail {
         fields.push(("Detail", detail.clone()));
+    }
+    if let Some(asked) = &a.resource.exec {
+        fields.push(("Command", exec::line(&asked.command)));
+        if !asked.env.is_empty() {
+            fields.push(("Variables", asked.env.join(", ")));
+        }
+        if let Some(bytes) = asked.stdin_bytes {
+            fields.push(("Input", format!("{bytes} bytes, which nobody is shown")));
+        }
+        fields.push(("Time limit", crate::timeutil::format_duration(Duration::from_secs(asked.timeout_s))));
     }
     fields.push(("Project", a.resource.project_name.clone()));
     fields.push((

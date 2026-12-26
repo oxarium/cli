@@ -192,6 +192,11 @@ impl Output {
     pub fn raw(&self, text: &str) {
         write_out(text);
     }
+
+    /// The same on stderr.
+    pub fn raw_err(&self, text: &str) {
+        write_err(text);
+    }
 }
 
 /// Renders an aligned table; every cell is sanitized.

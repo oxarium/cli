@@ -10,6 +10,7 @@ pub mod billing;
 mod client;
 pub mod compute;
 pub mod databases;
+pub mod exec;
 pub mod imports;
 pub mod models;
 pub mod url;

@@ -89,7 +89,7 @@ fn deployment_path(deployment_id: &str, rest: &str) -> Result<String> {
     Ok(format!("/v1/deployments/{}{rest}", id_segment("deployment", deployment_id)?))
 }
 
-fn runtime_path(environment_id: &str, service_id: &str, rest: &str) -> Result<String> {
+pub(super) fn runtime_path(environment_id: &str, service_id: &str, rest: &str) -> Result<String> {
     env_path(environment_id, &format!("/services/{}{rest}", id_segment("service", service_id)?))
 }
 

@@ -160,6 +160,21 @@ pub struct ApprovalResource {
     /// `database.*`, `deployment.*` and `service.*`: what will happen (at most 300 characters).
     #[serde(default)]
     pub detail: Option<String>,
+    /// `service.exec`: all of the command. Only in the answer for one approval.
+    #[serde(default)]
+    pub exec: Option<ApprovalExec>,
+}
+
+/// A command that waits for its approval, without what nobody is shown.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct ApprovalExec {
+    pub command: Vec<String>,
+    /// The names of its variables.
+    pub env: Vec<String>,
+    /// How long its input is, when it has one.
+    pub stdin_bytes: Option<u64>,
+    pub timeout_s: u64,
 }
 
 /// `null` reads as an empty string.
@@ -221,10 +236,10 @@ pub struct Approval {
 
 impl Approval {
     /// Approvals whose result is meant for the requester (a login's password, a
-    /// query result): approving runs nothing; the requester retries with
-    /// `X-Approval-Id`.
+    /// query result, what a command prints): approving runs nothing; the
+    /// requester retries with `X-Approval-Id`.
     pub fn needs_retry(&self) -> bool {
-        matches!(self.action.as_str(), "database.session" | "database.query")
+        matches!(self.action.as_str(), "database.session" | "database.query" | "service.exec")
     }
 }
 
@@ -576,6 +591,9 @@ pub struct ServiceRuntime {
     pub service_name: String,
     #[serde(default)]
     pub kind: String,
+    /// `container` or `static`.
+    #[serde(default)]
+    pub runtime: Option<String>,
     #[serde(default)]
     pub tier: String,
     #[serde(default)]
