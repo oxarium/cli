@@ -17,12 +17,11 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use common::{ENV, PROJECT, Sandbox, TOKEN, environments};
+use common::{ENV, PROJECT, Sandbox, TOKEN, environments, header, read_head, respond, websocket};
 use serde_json::{Value, json};
-use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
-use tokio_tungstenite::tungstenite::protocol::{CloseFrame, Role};
-use tokio_tungstenite::tungstenite::{Message, WebSocket};
 
 const DB: &str = "0193b5e0-7c1a-7d2e-9f00-000000000010";
 const DB_REF: &str = "k3x9p2m7q4r8tz";
@@ -97,39 +96,6 @@ impl Api {
     }
 }
 
-/// Reads the request head byte by byte, so nothing after it is consumed.
-fn read_head(stream: &mut TcpStream) -> Option<(String, Vec<(String, String)>)> {
-    let mut head = Vec::new();
-    let mut byte = [0u8; 1];
-    while !head.ends_with(b"\r\n\r\n") {
-        if stream.read(&mut byte).ok()? == 0 {
-            return None;
-        }
-        head.push(byte[0]);
-    }
-    let text = String::from_utf8(head).ok()?;
-    let mut lines = text.split("\r\n");
-    let line = lines.next()?.to_owned();
-    let headers = lines
-        .filter_map(|l| l.split_once(':'))
-        .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_owned()))
-        .collect();
-    Some((line, headers))
-}
-
-fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
-    headers.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
-}
-
-fn respond(stream: &mut TcpStream, status: u16, body: &Value) {
-    let body = if body.is_null() { String::new() } else { body.to_string() };
-    let response = format!(
-        "HTTP/1.1 {status} X\r\nconnection: close\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
-        body.len()
-    );
-    let _ = stream.write_all(response.as_bytes());
-}
-
 fn database() -> Value {
     json!({"id": DB, "ref": DB_REF, "kind": "project", "workspace_id": "w", "project_id": PROJECT,
            "environment_id": ENV, "tier": "free", "status": "ready", "postgres_version": "18",
@@ -194,14 +160,7 @@ fn tunnel(mut stream: TcpStream, line: String, headers: Vec<(String, String)>, s
         let code = if status == 429 { "rate_limited" } else { "unauthenticated" };
         return respond(&mut stream, status, &json!({"status": status, "code": code, "title": "No"}));
     }
-    let key = header(&headers, "sec-websocket-key").unwrap();
-    let response = format!(
-        "HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: Upgrade\r\n\
-         sec-websocket-accept: {}\r\nsec-websocket-protocol: oxarium-tunnel.v1\r\n\r\n",
-        derive_accept_key(key.as_bytes())
-    );
-    stream.write_all(response.as_bytes()).unwrap();
-    let mut ws = WebSocket::from_raw_socket(stream, Role::Server, None);
+    let mut ws = websocket(stream, &headers, "oxarium-tunnel.v1");
     loop {
         match ws.read() {
             Ok(Message::Binary(data)) => {

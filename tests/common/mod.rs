@@ -4,7 +4,7 @@
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used)]
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
@@ -13,6 +13,9 @@ use std::thread;
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use tokio_tungstenite::tungstenite::WebSocket;
+use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
+use tokio_tungstenite::tungstenite::protocol::Role;
 
 pub const BIN: &str = env!("CARGO_BIN_EXE_oxa");
 
@@ -313,6 +316,51 @@ impl Mock {
     pub fn sandbox(&self) -> Sandbox {
         Sandbox::new().with("OXA_API_URL", &self.url).with("OXA_TOKEN", TOKEN)
     }
+}
+
+/// Reads the request head byte by byte, so nothing after it is consumed.
+pub fn read_head(stream: &mut TcpStream) -> Option<(String, Vec<(String, String)>)> {
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        if stream.read(&mut byte).ok()? == 0 {
+            return None;
+        }
+        head.push(byte[0]);
+    }
+    let text = String::from_utf8(head).ok()?;
+    let mut lines = text.split("\r\n");
+    let line = lines.next()?.to_owned();
+    let headers = lines
+        .filter_map(|l| l.split_once(':'))
+        .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_owned()))
+        .collect();
+    Some((line, headers))
+}
+
+pub fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    headers.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+}
+
+pub fn respond(stream: &mut TcpStream, status: u16, body: &Value) {
+    let body = if body.is_null() { String::new() } else { body.to_string() };
+    let response = format!(
+        "HTTP/1.1 {status} X\r\nconnection: close\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = stream.write_all(response.as_bytes());
+}
+
+/// Answers the upgrade to a WebSocket.
+pub fn websocket(mut stream: TcpStream, headers: &[(String, String)], subprotocol: &str) -> WebSocket<TcpStream> {
+    let key = header(headers, "sec-websocket-key").unwrap();
+    let response = format!(
+        "HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: Upgrade\r\n\
+         sec-websocket-accept: {}\r\nsec-websocket-protocol: {subprotocol}\r\n\r\n",
+        derive_accept_key(key.as_bytes())
+    );
+    stream.write_all(response.as_bytes()).unwrap();
+    WebSocket::from_raw_socket(stream, Role::Server, None)
 }
 
 pub fn ok(body: Value) -> Reply {
