@@ -20,6 +20,8 @@ mod mcp;
 mod output;
 mod prompt;
 mod sanitize;
+mod signals;
+mod socket;
 mod templates;
 mod timeutil;
 mod tls;

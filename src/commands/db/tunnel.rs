@@ -35,12 +35,9 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep, sleep_until, timeout};
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-use tokio_tungstenite::tungstenite::http::{HeaderValue, header};
+use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
-use tokio_tungstenite::tungstenite::protocol::{CloseFrame, WebSocketConfig};
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
-use tokio_tungstenite::{WebSocketStream, client_async_with_config};
 
 use super::Target;
 use crate::api::{Change, Client};
@@ -50,19 +47,16 @@ use crate::commands::Ctx;
 use crate::error::{ClientCode, Error, Exit, Result};
 use crate::output::{Output, format_bytes, short_time};
 use crate::sanitize::display;
+use crate::signals::{Signal, Signals};
+use crate::socket::{self, Endpoint, Ws};
 use crate::timeutil::{format_duration, parse_rfc3339};
 
 /// The WebSocket subprotocol of the tunnel (contract README, "Databases").
-pub const SUBPROTOCOL: &str = "oxarium-tunnel.v1";
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-/// TCP, TLS and the upgrade together.
-const OPEN_TIMEOUT: Duration = Duration::from_secs(20);
+const SUBPROTOCOL: &str = "oxarium-tunnel.v1";
 /// How long a local client may take to send its startup message.
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 /// PostgreSQL's own limit for a startup packet.
 const MAX_STARTUP_LEN: usize = 10_000;
-/// Largest WebSocket frame and message accepted from the API.
-const MAX_FRAME: usize = 4 << 20;
 const BUFFER: usize = 32 << 10;
 const DEFAULT_TTL_S: u64 = 3600;
 
@@ -75,7 +69,8 @@ pub fn run(ctx: &Ctx, client: &Client, target: &Target, args: TunnelArgs) -> Res
     if args.idle_timeout < Duration::from_secs(1) {
         return Err(Error::usage("--idle-timeout must be at least 1s"));
     }
-    let endpoint = Endpoint::new(client, &db.id, args.idle_timeout)?;
+    let path = format!("/v1/databases/{}/tunnel", crate::api::url::id_segment("database", &db.id)?);
+    let endpoint = Endpoint::new(client, &path, SUBPROTOCOL)?;
     // Loopback only. Bound before the login exists, so a busy port costs nothing.
     let listener = StdListener::bind((Ipv4Addr::LOCALHOST, args.port)).map_err(|e| {
         let why = if e.kind() == std::io::ErrorKind::AddrInUse { "it is in use" } else { "it cannot be opened" };
@@ -133,11 +128,11 @@ pub fn run(ctx: &Ctx, client: &Client, target: &Target, args: TunnelArgs) -> Res
             if args.keep { "" } else { " and revokes the login" },
         ));
     };
-    let stop = serve(listener, Arc::new(endpoint), lifetime, out, ready);
+    let stop = serve(listener, Arc::new(endpoint), args.idle_timeout, lifetime, out, ready);
 
     let mut exit = match &stop {
-        Ok(Stop::Signal(name)) => {
-            out.note(&format!("Stopping ({name})."));
+        Ok(Stop::Signal(signal)) => {
+            out.note(&format!("Stopping ({}).", signal.name()));
             Exit::Ok
         }
         Ok(Stop::Expired) => {
@@ -224,58 +219,9 @@ fn encode(s: &str) -> String {
     out
 }
 
-/// Where and how WebSockets are opened.
-struct Endpoint {
-    /// `ws(s)://host[:port][/prefix]/v1/databases/{id}/tunnel`.
-    url: String,
-    host: String,
-    port: u16,
-    tls: Option<(tokio_rustls::TlsConnector, rustls::pki_types::ServerName<'static>)>,
-    authorization: HeaderValue,
-    idle_timeout: Duration,
-}
-
-impl Endpoint {
-    fn new(client: &Client, database_id: &str, idle_timeout: Duration) -> Result<Self> {
-        let id = crate::api::url::id_segment("database", database_id)?;
-        let base = client.base().as_str();
-        let (scheme, rest) = base.split_once("://").ok_or_else(|| Error::config("invalid API URL"))?;
-        let secure = scheme == "https";
-        let authority = rest.split('/').next().unwrap_or(rest);
-        let (host, port) = split_authority(authority, if secure { 443 } else { 80 })
-            .ok_or_else(|| Error::config(format!("invalid API URL {base:?}")))?;
-        let url = format!("{}://{rest}/v1/databases/{id}/tunnel", if secure { "wss" } else { "ws" });
-        let tls = if secure {
-            let name = rustls::pki_types::ServerName::try_from(host.clone())
-                .map_err(|_| Error::config(format!("invalid API host {host:?}")))?;
-            Some((tokio_rustls::TlsConnector::from(crate::tls::websocket_client_config()?), name))
-        } else {
-            None
-        };
-        Ok(Self { url, host, port, tls, authorization: client.authorization()?.clone(), idle_timeout })
-    }
-}
-
-/// `host`, `host:port`, `[v6]` or `[v6]:port` (the API URL was validated).
-fn split_authority(authority: &str, default_port: u16) -> Option<(String, u16)> {
-    if let Some(rest) = authority.strip_prefix('[') {
-        let (host, after) = rest.split_once(']')?;
-        let port = match after.strip_prefix(':') {
-            Some(p) => p.parse().ok()?,
-            None if after.is_empty() => default_port,
-            None => return None,
-        };
-        return Some((host.to_owned(), port));
-    }
-    match authority.rsplit_once(':') {
-        Some((host, port)) => Some((host.to_owned(), port.parse().ok()?)),
-        None => Some((authority.to_owned(), default_port)),
-    }
-}
-
 /// Why the tunnel stopped.
 enum Stop {
-    Signal(&'static str),
+    Signal(Signal),
     /// The login's lifetime ended.
     Expired,
     /// A connection was closed with 1008.
@@ -293,6 +239,7 @@ enum Ended {
 fn serve(
     listener: StdListener,
     endpoint: Arc<Endpoint>,
+    idle: Duration,
     lifetime: Duration,
     out: Output,
     ready: impl FnOnce(),
@@ -312,11 +259,11 @@ fn serve(
         let mut next_id: u64 = 1;
         loop {
             tokio::select! {
-                name = signals.recv() => return Ok(Stop::Signal(name)),
+                signal = signals.recv() => return Ok(Stop::Signal(signal)),
                 () = &mut deadline => return Ok(Stop::Expired),
                 accepted = listener.accept() => match accepted {
                     Ok((stream, _)) => {
-                        connections.spawn(connection(next_id, stream, Arc::clone(&endpoint), out));
+                        connections.spawn(connection(next_id, stream, Arc::clone(&endpoint), idle, out));
                         next_id += 1;
                     }
                     Err(e) => {
@@ -338,49 +285,7 @@ fn serve(
     stop
 }
 
-#[cfg(unix)]
-struct Signals {
-    interrupt: tokio::signal::unix::Signal,
-    terminate: tokio::signal::unix::Signal,
-    hangup: tokio::signal::unix::Signal,
-}
-
-#[cfg(unix)]
-impl Signals {
-    fn new() -> std::io::Result<Self> {
-        use tokio::signal::unix::{SignalKind, signal};
-        Ok(Self {
-            interrupt: signal(SignalKind::interrupt())?,
-            terminate: signal(SignalKind::terminate())?,
-            hangup: signal(SignalKind::hangup())?,
-        })
-    }
-
-    async fn recv(&mut self) -> &'static str {
-        tokio::select! {
-            _ = self.interrupt.recv() => "interrupted",
-            _ = self.terminate.recv() => "terminated",
-            _ = self.hangup.recv() => "hangup",
-        }
-    }
-}
-
-#[cfg(not(unix))]
-struct Signals;
-
-#[cfg(not(unix))]
-impl Signals {
-    fn new() -> std::io::Result<Self> {
-        Ok(Self)
-    }
-
-    async fn recv(&mut self) -> &'static str {
-        let _ = tokio::signal::ctrl_c().await;
-        "interrupted"
-    }
-}
-
-async fn connection(id: u64, mut local: TcpStream, endpoint: Arc<Endpoint>, out: Output) -> Ended {
+async fn connection(id: u64, mut local: TcpStream, endpoint: Arc<Endpoint>, idle: Duration, out: Output) -> Ended {
     let note = |text: &str| out.note(&format!("[{id}] {text}"));
     let _ = local.set_nodelay(true);
     let first = match timeout(STARTUP_TIMEOUT, startup(&mut local)).await {
@@ -394,9 +299,9 @@ async fn connection(id: u64, mut local: TcpStream, endpoint: Arc<Endpoint>, out:
             return Ended::Done;
         }
     };
-    let ws = match timeout(OPEN_TIMEOUT, open(&endpoint)).await {
-        Ok(Ok(ws)) => ws,
-        Ok(Err(err)) => {
+    let ws = match endpoint.open().await {
+        Ok(ws) => ws,
+        Err(err) => {
             let fatal = matches!(&err, Error::Api(api) if matches!(api.status, 401 | 403 | 404));
             if fatal {
                 return Ended::Stop(Stop::Refused(err));
@@ -410,13 +315,9 @@ async fn connection(id: u64, mut local: TcpStream, endpoint: Arc<Endpoint>, out:
             note(&format!("cannot open the tunnel: {}{}", display(&err.to_string()), display(&hint)));
             return Ended::Done;
         }
-        Err(_) => {
-            note("the API did not answer in time; closed");
-            return Ended::Done;
-        }
     };
     note("connected");
-    pipe(local, ws, first, endpoint.idle_timeout, &note).await
+    pipe(local, ws, first, idle, &note).await
 }
 
 /// Reads the client's first message. `SSLRequest` and `GSSENCRequest` are
@@ -447,72 +348,6 @@ async fn startup(local: &mut TcpStream) -> std::result::Result<Vec<u8>, String> 
         return Ok(message);
     }
     Err(NOT_POSTGRES.to_owned())
-}
-
-trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
-impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
-
-type Ws = WebSocketStream<Box<dyn Io>>;
-
-/// TCP, TLS (the CLI's rustls settings) and the WebSocket upgrade.
-async fn open(endpoint: &Endpoint) -> Result<Ws> {
-    let host = &endpoint.host;
-    let tcp = timeout(CONNECT_TIMEOUT, TcpStream::connect((host.as_str(), endpoint.port)))
-        .await
-        .map_err(|_| Error::client(ClientCode::Timeout, format!("connecting to {host} timed out")))?
-        .map_err(|e| Error::client(ClientCode::Network, format!("cannot connect to {host}: {e}")))?;
-    let _ = tcp.set_nodelay(true);
-    let stream: Box<dyn Io> = match &endpoint.tls {
-        Some((connector, name)) => {
-            Box::new(connector.connect(name.clone(), tcp).await.map_err(|e| tls_error(&e, host))?)
-        }
-        None => Box::new(tcp),
-    };
-    let mut request =
-        endpoint.url.as_str().into_client_request().map_err(|e| Error::config(format!("invalid tunnel URL: {e}")))?;
-    let headers = request.headers_mut();
-    headers.insert(header::AUTHORIZATION, endpoint.authorization.clone());
-    headers.insert(header::SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static(SUBPROTOCOL));
-    if let Ok(agent) = HeaderValue::from_str(&brand::user_agent()) {
-        headers.insert(header::USER_AGENT, agent);
-    }
-    let config = WebSocketConfig::default().max_frame_size(Some(MAX_FRAME)).max_message_size(Some(MAX_FRAME));
-    let (ws, response) =
-        client_async_with_config(request, stream, Some(config)).await.map_err(|e| upgrade_error(e, host))?;
-    // tungstenite checks that the API chose a subprotocol we offered; there is only one.
-    if response.headers().get(header::SEC_WEBSOCKET_PROTOCOL).and_then(|v| v.to_str().ok()) != Some(SUBPROTOCOL) {
-        return Err(Error::invalid_response(format!("the API did not accept the {SUBPROTOCOL} subprotocol")));
-    }
-    Ok(ws)
-}
-
-fn tls_error(err: &std::io::Error, host: &str) -> Error {
-    let message = match err.get_ref().and_then(|e| e.downcast_ref::<rustls::Error>()) {
-        Some(rustls::Error::InvalidCertificate(cert)) => {
-            format!("the TLS certificate of {host} was rejected ({cert:?})")
-        }
-        Some(other) => format!("TLS connection to {host} failed: {other}"),
-        None => format!("TLS connection to {host} failed: {err}"),
-    };
-    Error::client(ClientCode::Network, message)
-}
-
-fn upgrade_error(err: WsError, host: &str) -> Error {
-    match err {
-        WsError::Http(response) => {
-            let status = response.status().as_u16();
-            let retry_after = response
-                .headers()
-                .get(header::RETRY_AFTER)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.trim().parse().ok());
-            let body = response.body().as_deref().and_then(|b| serde_json::from_slice(b).ok());
-            Error::from_response(status, body, retry_after)
-        }
-        WsError::Protocol(p) => Error::invalid_response(format!("the tunnel upgrade failed: {p}")),
-        WsError::Io(e) => Error::client(ClientCode::Network, format!("tunnel connection to {host} failed: {e}")),
-        other => Error::client(ClientCode::Network, format!("tunnel connection to {host} failed: {other}")),
-    }
 }
 
 /// Why a connection is over.
@@ -620,10 +455,9 @@ async fn pipe(
         End::Client => Some(close_frame(CloseCode::Normal, "client closed")),
         End::Idle => Some(close_frame(CloseCode::Normal, "idle")),
         End::Text => Some(close_frame(CloseCode::Unsupported, "binary frames only")),
-        // Completes the closing handshake, if there is still anybody.
         End::Api(_) | End::Lost(_) => None,
     };
-    let _ = timeout(Duration::from_secs(2), to_api.send(Message::Close(last))).await;
+    socket::close(&mut to_api, last).await;
     let totals = format!("{} sent, {} received", format_bytes(sent), format_bytes(received));
     match end {
         End::Client => note(&format!("closed by the client ({totals})")),
@@ -668,6 +502,7 @@ mod tests {
     use tokio_tungstenite::tungstenite::protocol::Role;
 
     use super::*;
+    use crate::socket::testing::{socket, sockets};
 
     #[test]
     fn url_is_percent_encoded_and_local() {
@@ -675,15 +510,6 @@ mod tests {
             connection_url("s_7hq2m4xk.k3x9p2m7q4r8tz", "aB3:/@?#%", 54329, "main"),
             "postgres://s_7hq2m4xk.k3x9p2m7q4r8tz:aB3%3A%2F%40%3F%23%25@127.0.0.1:54329/main?sslmode=disable"
         );
-    }
-
-    #[test]
-    fn authorities() {
-        assert_eq!(split_authority("api.example.com", 443), Some(("api.example.com".into(), 443)));
-        assert_eq!(split_authority("127.0.0.1:8482", 80), Some(("127.0.0.1".into(), 8482)));
-        assert_eq!(split_authority("[::1]:8080", 80), Some(("::1".into(), 8080)));
-        assert_eq!(split_authority("[::1]", 443), Some(("::1".into(), 443)));
-        assert_eq!(split_authority("[::1]x", 443), None);
     }
 
     #[test]
@@ -749,16 +575,6 @@ mod tests {
     }
 
     const SOON: Duration = Duration::from_secs(20);
-
-    async fn socket(io: impl Io + 'static, role: Role) -> Ws {
-        WebSocketStream::from_raw_socket(Box::new(io) as Box<dyn Io>, role, None).await
-    }
-
-    /// Two ends of a WebSocket that holds next to nothing: the tunnel's and the API's.
-    async fn sockets() -> (Ws, Ws) {
-        let (here, there) = duplex(1024);
-        (socket(here, Role::Client).await, socket(there, Role::Server).await)
-    }
 
     /// Pipes a connection to its end, and returns what the user was told.
     async fn piped(local: DuplexStream, ws: Ws, idle: Duration) -> Vec<String> {
