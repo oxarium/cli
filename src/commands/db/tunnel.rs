@@ -26,15 +26,15 @@
 //! (default 30 min, the API's limit) is closed by the CLI.
 
 use std::net::{Ipv4Addr, TcpListener as StdListener};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use serde_json::json;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
-use tokio::time::{Instant, sleep, timeout};
+use tokio::time::{Instant, sleep, sleep_until, timeout};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::{HeaderValue, header};
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
@@ -416,7 +416,7 @@ async fn connection(id: u64, mut local: TcpStream, endpoint: Arc<Endpoint>, out:
         }
     };
     note("connected");
-    pipe(local, ws, first, &endpoint, &note).await
+    pipe(local, ws, first, endpoint.idle_timeout, &note).await
 }
 
 /// Reads the client's first message. `SSLRequest` and `GSSENCRequest` are
@@ -515,75 +515,130 @@ fn upgrade_error(err: WsError, host: &str) -> Error {
     }
 }
 
-async fn pipe(local: TcpStream, mut ws: Ws, first: Vec<u8>, endpoint: &Endpoint, note: &impl Fn(&str)) -> Ended {
+/// Why a connection is over.
+enum End {
+    /// Its client has closed it, or takes nothing more.
+    Client,
+    Idle,
+    Api(Option<CloseFrame>),
+    /// The API sent something else than bytes.
+    Text,
+    /// Without a word from the API.
+    Lost(Option<WsError>),
+}
+
+/// When something last went through a connection, whichever way.
+struct Moved(Mutex<Instant>);
+
+impl Moved {
+    fn now(&self) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now();
+    }
+
+    /// Returns once nothing has for `idle`.
+    async fn rests(&self, idle: Duration) -> End {
+        loop {
+            let until = *self.0.lock().unwrap_or_else(PoisonError::into_inner) + idle;
+            if Instant::now() >= until {
+                return End::Idle;
+            }
+            sleep_until(until).await;
+        }
+    }
+}
+
+/// From the client to the API.
+async fn up(
+    mut client: impl AsyncRead + Unpin,
+    api: &mut (impl Sink<Message> + Unpin),
+    bytes: &mut u64,
+    moved: &Moved,
+) -> End {
+    let mut buf = vec![0u8; BUFFER];
+    loop {
+        let Ok(n @ 1..) = client.read(&mut buf).await else { return End::Client };
+        moved.now();
+        if api.send(Message::binary(buf[..n].to_vec())).await.is_err() {
+            // The other way has the API's last words, and the end.
+            return std::future::pending().await;
+        }
+        *bytes += n as u64;
+        moved.now();
+    }
+}
+
+/// From the API to the client.
+async fn down(
+    mut api: impl Stream<Item = std::result::Result<Message, WsError>> + Unpin,
+    client: &mut (impl AsyncWrite + Unpin),
+    bytes: &mut u64,
+    moved: &Moved,
+) -> End {
+    loop {
+        match api.next().await {
+            Some(Ok(Message::Binary(data))) => {
+                moved.now();
+                if client.write_all(&data).await.is_err() {
+                    return End::Client;
+                }
+                *bytes += data.len() as u64;
+                moved.now();
+            }
+            Some(Ok(Message::Close(frame))) => return End::Api(frame),
+            Some(Ok(Message::Text(_))) => return End::Text,
+            // Pings are answered by tungstenite while reading.
+            Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_))) => {}
+            Some(Err(err)) => return End::Lost(Some(err)),
+            None => return End::Lost(None),
+        }
+    }
+}
+
+/// Neither way waits for the other: a database that nobody takes the answers from reads no more questions, and then
+/// both would wait for ever.
+async fn pipe(
+    local: impl AsyncRead + AsyncWrite,
+    ws: Ws,
+    first: Vec<u8>,
+    idle: Duration,
+    note: &impl Fn(&str),
+) -> Ended {
     let (mut sent, mut received) = (first.len() as u64, 0u64);
-    if ws.send(Message::binary(first)).await.is_err() {
+    let (mut to_api, from_api) = ws.split();
+    if to_api.send(Message::binary(first)).await.is_err() {
         note("the tunnel connection failed");
         return Ended::Done;
     }
-    let (mut reader, mut writer) = local.into_split();
-    let mut buf = vec![0u8; BUFFER];
-    let idle = sleep(endpoint.idle_timeout);
-    let mut idle = std::pin::pin!(idle);
-    let totals = |sent: u64, received: u64| format!("{} sent, {} received", format_bytes(sent), format_bytes(received));
-    loop {
-        tokio::select! {
-            read = reader.read(&mut buf) => match read {
-                Ok(0) | Err(_) => {
-                    let _ = timeout(Duration::from_secs(2), ws.close(Some(close_frame(CloseCode::Normal, "client closed")))).await;
-                    note(&format!("closed by the client ({})", totals(sent, received)));
-                    return Ended::Done;
-                }
-                Ok(n) => {
-                    if ws.send(Message::binary(buf[..n].to_vec())).await.is_err() {
-                        note(&format!("the tunnel connection was lost ({})", totals(sent, received)));
-                        return Ended::Done;
-                    }
-                    sent += n as u64;
-                    idle.as_mut().reset(Instant::now() + endpoint.idle_timeout);
-                }
-            },
-            message = ws.next() => match message {
-                Some(Ok(Message::Binary(data))) => {
-                    if writer.write_all(&data).await.is_err() {
-                        let _ = timeout(Duration::from_secs(2), ws.close(Some(close_frame(CloseCode::Normal, "client closed")))).await;
-                        note(&format!("closed by the client ({})", totals(sent, received)));
-                        return Ended::Done;
-                    }
-                    received += data.len() as u64;
-                    idle.as_mut().reset(Instant::now() + endpoint.idle_timeout);
-                }
-                Some(Ok(Message::Close(frame))) => {
-                    // Completes the closing handshake.
-                    let _ = timeout(Duration::from_secs(2), ws.close(None)).await;
-                    return closed_by_api(frame, &totals(sent, received), note);
-                }
-                Some(Ok(Message::Text(_))) => {
-                    let _ = timeout(Duration::from_secs(2), ws.close(Some(close_frame(CloseCode::Unsupported, "binary frames only")))).await;
-                    note("the API sent a text frame (the tunnel carries binary frames only); closed");
-                    return Ended::Done;
-                }
-                // Pings are answered by tungstenite while reading.
-                Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_))) => {}
-                Some(Err(err)) => {
-                    note(&format!("the tunnel connection was lost: {} ({})", display(&err.to_string()), totals(sent, received)));
-                    return Ended::Done;
-                }
-                None => {
-                    note(&format!("the tunnel connection ended ({})", totals(sent, received)));
-                    return Ended::Done;
-                }
-            },
-            () = &mut idle => {
-                let _ = timeout(Duration::from_secs(2), ws.close(Some(close_frame(CloseCode::Normal, "idle")))).await;
-                note(&format!(
-                    "closed after {} without traffic (--idle-timeout); connect again to continue",
-                    format_duration(endpoint.idle_timeout)
-                ));
-                return Ended::Done;
-            }
+    let (from_client, mut to_client) = tokio::io::split(local);
+    let moved = Moved(Mutex::new(Instant::now()));
+    let end = tokio::select! {
+        end = down(from_api, &mut to_client, &mut received, &moved) => end,
+        end = up(from_client, &mut to_api, &mut sent, &moved) => end,
+        end = moved.rests(idle) => end,
+    };
+    let last = match end {
+        End::Client => Some(close_frame(CloseCode::Normal, "client closed")),
+        End::Idle => Some(close_frame(CloseCode::Normal, "idle")),
+        End::Text => Some(close_frame(CloseCode::Unsupported, "binary frames only")),
+        // Completes the closing handshake, if there is still anybody.
+        End::Api(_) | End::Lost(_) => None,
+    };
+    let _ = timeout(Duration::from_secs(2), to_api.send(Message::Close(last))).await;
+    let totals = format!("{} sent, {} received", format_bytes(sent), format_bytes(received));
+    match end {
+        End::Client => note(&format!("closed by the client ({totals})")),
+        End::Idle => note(&format!(
+            "closed after {} without traffic (--idle-timeout); connect again to continue",
+            format_duration(idle)
+        )),
+        End::Text => note("the API sent a text frame (the tunnel carries binary frames only); closed"),
+        End::Api(frame) => return closed_by_api(frame, &totals, note),
+        End::Lost(Some(err)) => {
+            note(&format!("the tunnel connection was lost: {} ({totals})", display(&err.to_string())));
         }
+        End::Lost(None) => note(&format!("the tunnel connection ended ({totals})")),
     }
+    Ended::Done
 }
 
 fn close_frame(code: CloseCode, reason: &'static str) -> CloseFrame {
@@ -609,6 +664,9 @@ fn closed_by_api(frame: Option<CloseFrame>, totals: &str, note: &impl Fn(&str)) 
 
 #[cfg(test)]
 mod tests {
+    use tokio::io::{DuplexStream, duplex};
+    use tokio_tungstenite::tungstenite::protocol::Role;
+
     use super::*;
 
     #[test]
@@ -688,5 +746,97 @@ mod tests {
             let ssl = message(SSL_REQUEST, b"");
             assert!(startup_of([ssl.clone(), ssl.clone(), ssl.clone(), ssl].concat()).await.0.is_err());
         });
+    }
+
+    const SOON: Duration = Duration::from_secs(20);
+
+    async fn socket(io: impl Io + 'static, role: Role) -> Ws {
+        WebSocketStream::from_raw_socket(Box::new(io) as Box<dyn Io>, role, None).await
+    }
+
+    /// Two ends of a WebSocket that holds next to nothing: the tunnel's and the API's.
+    async fn sockets() -> (Ws, Ws) {
+        let (here, there) = duplex(1024);
+        (socket(here, Role::Client).await, socket(there, Role::Server).await)
+    }
+
+    /// Pipes a connection to its end, and returns what the user was told.
+    async fn piped(local: DuplexStream, ws: Ws, idle: Duration) -> Vec<String> {
+        let told = Mutex::new(Vec::new());
+        let note = |text: &str| told.lock().unwrap().push(text.to_owned());
+        let ended = timeout(SOON, pipe(local, ws, b"hello".to_vec(), idle, &note)).await.unwrap();
+        assert!(matches!(ended, Ended::Done));
+        told.into_inner().unwrap()
+    }
+
+    #[tokio::test]
+    async fn long_answers_come_while_the_client_still_asks() {
+        const ASKED: usize = 256 << 10;
+        let (ws, mut api) = sockets().await;
+        // Answers each question with twice as much, and reads the next one when that is taken.
+        let api = async move {
+            let mut have = 0;
+            while have < 5 + ASKED {
+                let Some(Ok(Message::Binary(question))) = api.next().await else { panic!("the tunnel has ended") };
+                have += question.len();
+                for _ in 0..2 {
+                    api.send(Message::Binary(question.clone())).await.unwrap();
+                }
+            }
+            api.close(None).await.unwrap();
+        };
+        let (local, client) = duplex(1024);
+        let (mut answers, mut questions) = tokio::io::split(client);
+        let asks = async move {
+            for n in 0..64 {
+                questions.write_all(&[n; ASKED / 64]).await.unwrap();
+            }
+        };
+        let reads = async move {
+            let mut all = Vec::new();
+            answers.read_to_end(&mut all).await.unwrap();
+            all
+        };
+        let (told, (), (), answers) = tokio::join!(piped(local, ws, SOON), api, asks, reads);
+        assert_eq!(answers[..10], *b"hellohello");
+        assert_eq!(answers.len(), 2 * (5 + ASKED));
+        assert!(answers[10..].is_sorted(), "in the order of the questions");
+        assert!(told[0].starts_with("closed by the API"), "{told:?}");
+    }
+
+    #[tokio::test]
+    async fn a_connection_in_which_nothing_moves_ends_also_when_it_is_full() {
+        for asked in [0, 8192] {
+            let (ws, _api) = sockets().await;
+            let (local, mut client) = duplex(1024);
+            let asks = async {
+                // Nobody takes so much. It ends when the tunnel does.
+                let _ = client.write_all(&vec![7; asked]).await;
+                client
+            };
+            let (told, _client) = tokio::join!(piped(local, ws, Duration::from_millis(100)), asks);
+            assert!(told[0].starts_with("closed after"), "{told:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_last_words_of_an_api_that_takes_nothing_more_arrive() {
+        let ((hears, mut says), (tells, mut takes)) = (duplex(1024), duplex(1024));
+        let ws = socket(tokio::io::join(hears, tells), Role::Client).await;
+        let (local, mut client) = duplex(8);
+        let talk = async move {
+            // The first message with its head and its mask.
+            takes.read_exact(&mut [0; 11]).await.unwrap();
+            drop(takes);
+            // Not all of this has room before the tunnel has tried to send the first eight.
+            client.write_all(&[7; 12]).await.unwrap();
+            says.write_all(b"\x82\x0alast words\x88\x02\x03\xf3").await.unwrap();
+            let mut heard = Vec::new();
+            client.read_to_end(&mut heard).await.unwrap();
+            (heard, says)
+        };
+        let (told, (heard, _says)) = tokio::join!(piped(local, ws, SOON), talk);
+        assert_eq!(heard, b"last words");
+        assert_eq!(told, ["the database connection failed (1011); connect again to retry"]);
     }
 }
