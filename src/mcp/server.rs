@@ -681,8 +681,11 @@ mod tests {
                 "analytics_sql",
                 "analytics_user",
                 "approvals_list",
+                "apps_backup",
+                "apps_backups",
                 "apps_check",
                 "apps_install",
+                "apps_restore",
                 "apps_search",
                 "apps_update",
                 "attribute_define",
@@ -732,6 +735,7 @@ mod tests {
             let is_read = tool.name.ends_with("_list")
                 || [
                     "whoami",
+                    "apps_backups",
                     "apps_check",
                     "apps_search",
                     "db_info",
@@ -772,6 +776,7 @@ mod tests {
         assert_eq!(
             destructive,
             [
+                "apps_restore",
                 "apps_update",
                 "billing_connection_configure",
                 "db_migration_apply",
