@@ -7,7 +7,6 @@
 //! None of them waits for another. A program whose output nobody takes reads no more input either: if `down` waited for
 //! `up`, both would stand still for ever.
 
-use std::convert::Infallible;
 use std::io::{ErrorKind, Read};
 use std::time::Duration;
 
@@ -134,7 +133,7 @@ async fn talk(out: Output, endpoint: &Endpoint, asked: &Asked, terminal: Option<
     let (mut to_api, mut from_api) = ws.split();
     let mut end = tokio::select! {
         end = down(&mut from_api, &mut printer, &pause, LIMITS) => end,
-        never = up(&mut to_api, pauses, keys(input), window) => match never {},
+        end = up(&mut to_api, pauses, keys(input), window) => end,
         signal = signals.recv() => End::Signal(signal),
         () = limit(asked.timeout) => End::Ended { exit_code: None, problem: Some("timed_out".to_owned()) },
     };
@@ -207,13 +206,13 @@ async fn down(
     }
 }
 
-/// From here to the API. It has no end of its own: when nothing goes out any more, `down` hears why.
+/// From here to the API. It never ends by itself: when nothing goes out any more, `down` hears why.
 async fn up(
     api: &mut (impl Sink<Message> + Unpin),
     mut pauses: mpsc::UnboundedReceiver<bool>,
     mut keys: mpsc::Receiver<Vec<u8>>,
     mut window: Window,
-) -> Infallible {
+) -> End {
     let mut paused = false;
     let mut open = true;
     loop {
@@ -394,7 +393,7 @@ mod tests {
         let here = async {
             tokio::select! {
                 end = down(&mut from_api, &mut printer, &pause, limits) => end,
-                never = up(&mut to_api, pauses, keys, Window::new(false).unwrap()) => match never {},
+                end = up(&mut to_api, pauses, keys, Window::new(false).unwrap()) => end,
             }
         };
         let (end, _api) = timeout(SOON, async { tokio::join!(here, there) }).await.unwrap();
