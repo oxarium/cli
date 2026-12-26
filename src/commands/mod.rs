@@ -4,6 +4,7 @@
 mod agents_md;
 mod analytics;
 mod approvals;
+mod apps;
 mod attributes;
 mod audit;
 mod auth;
@@ -144,7 +145,8 @@ pub fn run(cli: Cli, out: Output) -> Result<Exit> {
         Command::Billing(cmd) => billing::run(&ctx, cmd),
         Command::Analytics(args) => analytics::run(&ctx, &args),
         Command::Db(args) => db::run(&ctx, args),
-        Command::Deploy(args) => deploy::run(&ctx, args),
+        Command::Deploy(args) => deploy::run(&ctx, *args),
+        Command::Apps(args) => apps::run(&ctx, args),
         Command::Deployments(cmd) => deployments::run(&ctx, cmd),
         Command::Promote { deployment, to, wait } => deployments::promote(&ctx, &deployment, to.as_deref(), &wait),
         Command::Rollback { to, wait } => deployments::rollback(&ctx, to.as_deref(), &wait),

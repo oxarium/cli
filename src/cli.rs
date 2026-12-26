@@ -114,7 +114,10 @@ pub enum Command {
     #[command(visible_aliases = ["database", "databases"])]
     Db(DbArgs),
     /// Deploy the linked directory: upload the source, or images built elsewhere or here
-    Deploy(DeployArgs),
+    Deploy(Box<DeployArgs>),
+    /// Apps: search the app store, install one, or a compose file of your own
+    #[command(visible_alias = "app")]
+    Apps(AppsArgs),
     /// Deployments of an environment
     #[command(subcommand, visible_alias = "deployment")]
     Deployments(DeploymentsCmd),
@@ -323,6 +326,89 @@ pub enum BuildMode {
 }
 
 #[derive(Debug, Args)]
+pub struct AppsArgs {
+    /// Words to look for in names, descriptions and tags [default: every app]
+    #[arg(value_name = "SEARCH")]
+    pub search: Vec<String>,
+    /// Only this category, such as automation or monitoring
+    #[arg(long, value_name = "CATEGORY")]
+    pub category: Option<String>,
+    #[command(subcommand)]
+    pub cmd: Option<AppsCmd>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AppsCmd {
+    /// One app and what it asks for; without a name, the app of the selected project
+    #[command(visible_alias = "get")]
+    Show {
+        /// The app as the list names it, such as uptime-kuma
+        app: Option<String>,
+    },
+    /// Install an app as a project of its own: one of the store, or a compose file (-f)
+    Install(Box<AppsInstallArgs>),
+    /// Take the newest version of the project's app, or a changed compose file (-f)
+    Update(Box<AppsUpdateArgs>),
+}
+
+#[derive(Debug, Args)]
+pub struct AppsInstallArgs {
+    /// The app as the list names it, such as uptime-kuma
+    #[arg(required_unless_present = "file", conflicts_with = "file")]
+    pub app: Option<String>,
+    /// A compose file of your own, or its directory ("-" reads stdin)
+    #[arg(long, short, value_name = "PATH")]
+    pub file: Option<PathBuf>,
+    /// Name of the project [default: the app's name]
+    #[arg(long, value_name = "NAME")]
+    pub name: Option<String>,
+    #[command(flatten)]
+    pub compose: ComposeArgs,
+    /// Run this Postgres of the app as a container of its own, not on the one that the apps share
+    #[arg(long, value_name = "SERVICE")]
+    pub own_database: Vec<String>,
+    /// Only show what an install would create and what it asks for
+    #[arg(long)]
+    pub check: bool,
+    #[command(flatten)]
+    pub wait: WaitArgs,
+}
+
+#[derive(Debug, Args)]
+pub struct AppsUpdateArgs {
+    /// The changed compose file, or its directory ("-" reads stdin)
+    #[arg(long, short, value_name = "PATH")]
+    pub file: Option<PathBuf>,
+    #[command(flatten)]
+    pub compose: ComposeArgs,
+    /// Deploy it once more, also when there is nothing newer
+    #[arg(long)]
+    pub again: bool,
+    /// Only show what the update would create and what it asks for
+    #[arg(long)]
+    pub check: bool,
+    #[command(flatten)]
+    pub wait: WaitArgs,
+}
+
+/// What belongs to a compose file, and the answers to what it asks for.
+#[derive(Debug, Args)]
+pub struct ComposeArgs {
+    /// Oxarium's settings for the compose file [default: the oxarium.json beside it]
+    #[arg(long, value_name = "PATH", requires = "file")]
+    pub settings: Option<PathBuf>,
+    /// The service and port of the web page, when the compose file leaves it open
+    #[arg(long, value_name = "SERVICE:PORT", requires = "file")]
+    pub web: Option<String>,
+    /// Answer a question of the app (visible in the shell's history; for secrets use --env-file)
+    #[arg(long, value_name = "NAME=VALUE")]
+    pub set: Vec<String>,
+    /// Answers from a .env file ("-" reads stdin); names that the app does not use are left out
+    #[arg(long, value_name = "PATH")]
+    pub env_file: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
 pub struct DeployArgs {
     /// Deploy an image built elsewhere: service=image@sha256:… (a bare image is the service web)
     #[arg(long, value_name = "SERVICE=IMAGE", conflicts_with = "build")]
@@ -330,6 +416,14 @@ pub struct DeployArgs {
     /// Build here instead of on the instance
     #[arg(long, value_enum, value_name = "WHERE")]
     pub build: Option<BuildMode>,
+    /// Deploy the services of a compose file, or of its directory ("-" reads stdin)
+    #[arg(long = "compose", value_name = "PATH", conflicts_with_all = ["image", "build", "dir"])]
+    pub file: Option<PathBuf>,
+    #[command(flatten)]
+    pub compose: ComposeArgs,
+    /// --compose: run this Postgres of the file as a container of its own, not on the one that the apps share
+    #[arg(long, value_name = "SERVICE", requires = "file")]
+    pub own_database: Vec<String>,
     /// The project directory [default: the linked directory, else the working directory]
     #[arg(long, value_name = "PATH")]
     pub dir: Option<PathBuf>,
@@ -1977,6 +2071,33 @@ mod tests {
         assert_eq!(parse(&["projects", "list", "--limit", "0"]).unwrap_err().kind(), ErrorKind::ValueValidation);
         assert!(parse(&["approvals", "list", "--status", "pending", "--all"]).is_ok());
         assert_eq!(parse(&["approvals", "list", "--status", "maybe"]).unwrap_err().kind(), ErrorKind::InvalidValue);
+    }
+
+    #[test]
+    fn app_commands() {
+        let apps = |args: &[&str]| match parse(args).unwrap().command {
+            Command::Apps(args) => args,
+            other => panic!("{other:?}"),
+        };
+        assert!(apps(&["apps"]).cmd.is_none());
+        let list = apps(&["apps", "uptime", "status", "--category", "monitoring"]);
+        assert_eq!((list.search.len(), list.category.as_deref()), (2, Some("monitoring")));
+        // A flag in front of the subcommand does not make search words of it.
+        let args = apps(&["apps", "--json", "install", "umami", "--set", "TZ=UTC", "--set", "A=b", "--check"]);
+        let Some(AppsCmd::Install(install)) = args.cmd else { panic!("{args:?}") };
+        assert_eq!((install.app.as_deref(), install.compose.set.len(), install.check), (Some("umami"), 2, true));
+        assert!(matches!(apps(&["app", "get"]).cmd, Some(AppsCmd::Show { app: None })));
+        let args = apps(&["apps", "update", "-f", ".", "--web", "app:80", "--again"]);
+        let Some(AppsCmd::Update(update)) = args.cmd else { panic!("{args:?}") };
+        assert!(update.again && update.file.is_some() && update.compose.web.is_some());
+
+        let kind = |args: &[&str]| parse(args).unwrap_err().kind();
+        assert_eq!(kind(&["apps", "install"]), ErrorKind::MissingRequiredArgument);
+        assert_eq!(kind(&["apps", "install", "umami", "-f", "x.yml"]), ErrorKind::ArgumentConflict);
+        assert_eq!(kind(&["apps", "update", "--web", "app:80"]), ErrorKind::MissingRequiredArgument);
+        assert_eq!(kind(&["deploy", "--compose", ".", "--build", "local"]), ErrorKind::ArgumentConflict);
+        assert_eq!(kind(&["deploy", "--own-database", "db"]), ErrorKind::MissingRequiredArgument);
+        assert!(parse(&["deploy", "--compose", ".", "--set", "A=b", "--own-database", "db", "--no-wait"]).is_ok());
     }
 
     #[test]

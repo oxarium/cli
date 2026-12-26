@@ -6,6 +6,7 @@
 //! tools over stdio, on the same client.
 
 mod api;
+mod apps;
 mod brand;
 mod cli;
 mod commands;

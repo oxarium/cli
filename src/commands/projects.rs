@@ -20,12 +20,15 @@ pub fn run(ctx: &Ctx, cmd: ProjectsCmd) -> Result<Exit> {
             let projects =
                 collect_pages(&page_request(&page), |limit, cursor| client.projects_page(&ws.id, limit, cursor))?;
             ctx.show(&projects, |page| {
-                let rows: Vec<Vec<String>> = page
-                    .data
-                    .iter()
-                    .map(|p| vec![p.name.clone(), p.slug.clone(), p.id.clone(), short_time(&p.created_at)])
-                    .collect();
-                ctx.out.table(&["name", "slug", "id", "created"], &rows);
+                let row =
+                    |p: &Project| vec![p.name.clone(), p.slug.clone(), p.id.clone(), short_time(&p.created_at), app(p)];
+                let mut rows: Vec<Vec<String>> = page.data.iter().map(row).collect();
+                let mut headers = vec!["name", "slug", "id", "created", "app"];
+                if page.data.iter().all(|p| p.app.is_none()) {
+                    headers.pop();
+                    rows.iter_mut().for_each(|row| row.truncate(headers.len()));
+                }
+                ctx.out.table(&headers, &rows);
             });
             ctx.more_hint(projects.value.next_cursor.as_deref());
         }
@@ -81,13 +84,22 @@ pub fn run(ctx: &Ctx, cmd: ProjectsCmd) -> Result<Exit> {
     Ok(Exit::Ok)
 }
 
+/// The app that the project was installed as, or nothing.
+fn app(p: &Project) -> String {
+    p.app.as_ref().map(|app| app.slug.clone().unwrap_or_else(|| "a compose file".to_owned())).unwrap_or_default()
+}
+
 fn project_fields(p: &Project) -> Vec<(&'static str, String)> {
-    vec![
+    let mut fields = vec![
         ("Name", p.name.clone()),
         ("Slug", p.slug.clone()),
         ("Id", p.id.clone()),
         ("Workspace", p.workspace_id.clone()),
         ("Created", short_time(&p.created_at)),
         ("Updated", short_time(&p.updated_at)),
-    ]
+    ];
+    if p.app.is_some() {
+        fields.push(("App", app(p)));
+    }
+    fields
 }

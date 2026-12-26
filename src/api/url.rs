@@ -142,6 +142,21 @@ pub fn is_valid_key(key: &str) -> bool {
 /// [`is_valid_key`] in words.
 pub const KEY_RULE: &str = "use letters, digits and _, not starting with a digit (max 128)";
 
+/// Checks the name of an app in the catalogue (`^[a-z0-9][a-z0-9-]{1,39}$`) before it is placed in a URL path.
+pub fn app_slug(slug: &str) -> Result<&str> {
+    let b = slug.as_bytes();
+    let fits = (2..=40).contains(&b.len())
+        && b[0] != b'-'
+        && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-');
+    if fits {
+        return Ok(slug);
+    }
+    Err(Error::usage(format!(
+        "{slug:?} is not the name of an app: small letters, digits and `-`, as `{} apps` lists them",
+        brand::BIN_NAME
+    )))
+}
+
 /// Builds `?a=b&c=d` from the present parameters (RFC 3986 percent-encoding).
 pub fn query_string(params: &[(&str, Option<&str>)]) -> String {
     let mut out = String::new();
@@ -252,6 +267,12 @@ mod tests {
         assert!(!is_valid_key(""));
         assert!(!is_valid_key(&"A".repeat(129)));
         assert!(is_valid_key(&"A".repeat(128)));
+        for ok in ["n8n", "uptime-kuma", &"a".repeat(40)] {
+            assert_eq!(app_slug(ok).unwrap(), ok);
+        }
+        for bad in ["", "a", "-a", "Umami", "a/b", "..", "uptime kuma", &"a".repeat(41)] {
+            assert!(app_slug(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

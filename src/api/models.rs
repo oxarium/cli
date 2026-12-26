@@ -91,10 +91,20 @@ pub struct Project {
     /// Iteration 4: immutable; names hostnames and registry repositories.
     #[serde(rename = "ref", default)]
     pub project_ref: Option<String>,
+    /// The app that the project was installed as.
+    #[serde(default)]
+    pub app: Option<AppRef>,
     #[serde(default)]
     pub created_at: String,
     #[serde(default)]
     pub updated_at: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct AppRef {
+    /// `None`: from a compose file of somebody's own.
+    pub slug: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]

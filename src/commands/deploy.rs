@@ -1,14 +1,16 @@
-//! `deploy`: create a deployment from images, from a local build, or from the
-//! uploaded source, then follow it (`contract/compute.md`, "Deployments").
+//! `deploy`: create a deployment from images, from a local build, from the
+//! uploaded source, or from a compose file, then follow it
+//! (`contract/compute.md`, "Deployments"; `contract/apps.md`).
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use serde_json::{Map, Value, json};
 
-use super::{Ctx, Session};
+use super::{Ctx, Session, apps};
 use crate::api::models::{Deployment, Environment, ServiceRuntime};
 use crate::api::{Client, Json, PageRequest, collect_pages};
+use crate::apps::explained;
 use crate::brand;
 use crate::cli::{DeployArgs, WaitArgs};
 use crate::context::{ProjectRef, approvals_page};
@@ -62,7 +64,7 @@ pub fn find_service(client: &Client, environment_id: &str, name: &str) -> Result
     })
 }
 
-fn should_wait(ctx: &Ctx, wait: &WaitArgs) -> bool {
+pub fn should_wait(ctx: &Ctx, wait: &WaitArgs) -> bool {
     if wait.no_wait {
         return false;
     }
@@ -245,6 +247,16 @@ pub fn run(ctx: &Ctx, args: DeployArgs) -> Result<Exit> {
     {
         return Err(Error::usage("--git-sha takes the full commit id (40 hex characters)"));
     }
+    if let Some(file) = &args.file {
+        return deploy_compose(ctx, &args, file);
+    }
+    if !args.compose.set.is_empty() || args.compose.env_file.is_some() {
+        return Err(Error::usage(format!(
+            "--set and --env-file answer what a compose file asks for (--compose); `{} vars` sets the variables of other \
+             projects",
+            brand::BIN_NAME
+        )));
+    }
     let session = ctx.session()?;
     let client = &session.client;
     let dir = project_dir(&session, args.dir.as_deref())?;
@@ -255,33 +267,9 @@ pub fn run(ctx: &Ctx, args: DeployArgs) -> Result<Exit> {
 
     create::check_services(&loaded, &images)?;
 
-    let resolver = session.resolver();
-    let project = resolver.project(ctx.global.project.as_deref(), ctx.global.workspace.as_deref())?;
-    // A preview deployment is sent to the production environment with the branch.
-    let env = match &args.preview {
-        Some(_) => {
-            let environments = client.environments(&project.id)?.value.data;
-            environments
-                .into_iter()
-                .find(|e| e.kind == "production")
-                .ok_or_else(|| Error::not_found("the project has no production environment"))?
-        }
-        None => resolver.environment(&project, ctx.global.env.as_deref())?,
-    };
-    let mut request = Map::new();
-    if let Some(git) = git_info(&dir, &args) {
-        request.insert("git".to_owned(), git);
-    }
-    if let Some(branch) = &args.preview {
-        request.insert("preview".to_owned(), json!({ "branch": branch }));
-    }
-    if !ctx.out.is_json() {
-        let to = match &args.preview {
-            Some(branch) => format!("the preview of {} in {}", display(branch), display(&label(&project, &env))),
-            None => display(&label(&project, &env)),
-        };
-        ctx.out.note(&format!("Deploying {} to {to}", dir.display()));
-    }
+    let (project, env) = destination(ctx, &session, &args)?;
+    let mut request = request(&dir, &args);
+    say_where(ctx, &dir.display().to_string(), &project, &env, &args);
     if let Some(warning) = create::sdk_warning(client, &dir, &loaded) {
         ctx.out.warn(&warning);
     }
@@ -309,6 +297,62 @@ pub fn run(ctx: &Ctx, args: DeployArgs) -> Result<Exit> {
             })?,
         }
     };
+    finish(ctx, client, create::without_upload(created), &args.wait)
+}
+
+/// Where a deployment is sent: that of a preview to the production environment, with the branch.
+fn destination(ctx: &Ctx, session: &Session, args: &DeployArgs) -> Result<(ProjectRef, Environment)> {
+    if args.preview.is_none() {
+        return target(ctx, session);
+    }
+    let project = session.resolver().project(ctx.global.project.as_deref(), ctx.global.workspace.as_deref())?;
+    let environments = session.client.environments(&project.id)?.value.data;
+    let production = environments.into_iter().find(|e| e.kind == "production");
+    Ok((project, production.ok_or_else(|| Error::not_found("the project has no production environment"))?))
+}
+
+/// The request without its source.
+fn request(dir: &Path, args: &DeployArgs) -> Map<String, Value> {
+    let mut request = Map::new();
+    if let Some(git) = git_info(dir, args) {
+        request.insert("git".to_owned(), git);
+    }
+    if let Some(branch) = &args.preview {
+        request.insert("preview".to_owned(), json!({ "branch": branch }));
+    }
+    request
+}
+
+fn say_where(ctx: &Ctx, what: &str, project: &ProjectRef, env: &Environment, args: &DeployArgs) {
+    if ctx.out.is_json() {
+        return;
+    }
+    let to = match &args.preview {
+        Some(branch) => format!("the preview of {} in {}", display(branch), display(&label(project, env))),
+        None => display(&label(project, env)),
+    };
+    ctx.out.note(&format!("Deploying {} to {to}", display(what)));
+}
+
+/// `--compose`: the services of a compose file, in a project that exists.
+fn deploy_compose(ctx: &Ctx, args: &DeployArgs, file: &Path) -> Result<Exit> {
+    let mut asked = apps::asked(None, Some(file), &args.compose, &args.own_database)?;
+    let session = ctx.session()?;
+    let client = &session.client;
+    let (project, env) = destination(ctx, &session, args)?;
+    let request = request(asked.dir.as_deref().unwrap_or(Path::new(".")), args);
+    say_where(ctx, &asked.file, &project, &env, args);
+    apps::found_note(ctx, &asked);
+    let created = asked
+        .send(|source| {
+            let mut request = request.clone();
+            let mut source = source.body();
+            source.insert("type".to_owned(), json!("compose"));
+            request.insert("source".to_owned(), Value::Object(source));
+            client.deploy_compose(&env.id, request, ctx.reason())
+        })
+        .map_err(|e| explained(e, &asked.file))?;
+    apps::unused_note(ctx, &asked);
     finish(ctx, client, create::without_upload(created), &args.wait)
 }
 

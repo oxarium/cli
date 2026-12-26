@@ -120,6 +120,14 @@ pub fn approvals_page(client: &Client, project_id: &str) -> Option<String> {
     Some(format!("{console}/w/{}/approvals", encode(slug)))
 }
 
+/// A project's page in the console, when the server says where its console is.
+pub fn project_page(client: &Client, project: &Project) -> Option<String> {
+    let console = ApiUrl::parse(client.meta().ok()?.value.console_url.as_deref()?).ok()?;
+    let workspaces = client.workspaces().ok()?.value.data;
+    let workspace = workspaces.iter().find(|w| w.id == project.workspace_id)?;
+    Some(format!("{console}/w/{}/p/{}", encode(&workspace.slug), encode(&project.slug)))
+}
+
 fn pick_workspace<'w>(workspaces: &'w [Workspace], sel: &str) -> Result<&'w Workspace> {
     let matches: Vec<&Workspace> = workspaces.iter().filter(|w| w.slug == sel).collect();
     let matches = if matches.is_empty() { workspaces.iter().filter(|w| w.name == sel).collect() } else { matches };
@@ -151,6 +159,7 @@ mod tests {
             name: name.into(),
             slug: slug.into(),
             project_ref: None,
+            app: None,
             created_at: String::new(),
             updated_at: String::new(),
         }
