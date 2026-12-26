@@ -250,6 +250,19 @@ pub struct AuditEvent {
     pub metadata: Value,
 }
 
+/// Something that needs somebody, or did until `resolved_at`.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Alert {
+    pub rule: String,
+    /// `firing` or `resolved`.
+    pub status: String,
+    #[serde(default)]
+    pub summary: String,
+    pub started_at: String,
+    #[serde(default)]
+    pub resolved_at: Option<String>,
+}
+
 // ---------------------------------------------------------------- databases (iteration 3)
 
 /// `{ "data": [...] }` lists of the database endpoints (not paginated).

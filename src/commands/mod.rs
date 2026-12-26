@@ -2,6 +2,7 @@
 //! to the output layer. No HTTP or formatting details live here.
 
 mod agents_md;
+mod alerts;
 mod analytics;
 mod approvals;
 mod apps;
@@ -135,6 +136,7 @@ pub fn run(cli: Cli, out: Output) -> Result<Exit> {
         Command::Projects(cmd) => projects::run(&ctx, cmd),
         Command::Envs(cmd) => envs::run(&ctx, cmd),
         Command::Vars(cmd) => vars::run(&ctx, cmd),
+        Command::Alerts(cmd) => alerts::run(&ctx, cmd),
         Command::Approvals(cmd) => approvals::run(&ctx, cmd),
         Command::Audit(cmd) => audit::run(&ctx, cmd),
         Command::Members(cmd) => members::run(&ctx, cmd),

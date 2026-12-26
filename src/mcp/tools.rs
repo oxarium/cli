@@ -168,6 +168,23 @@ pub enum ApprovalStatus {
     Expired,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum AlertStatus {
+    Firing,
+    Resolved,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct AlertsListArgs {
+    /// Only alerts with this status.
+    pub status: Option<AlertStatus>,
+    /// Only alerts of this project (id, slug or name). Not defaulted to the link.
+    pub project: Option<String>,
+    #[serde(flatten)]
+    pub page: PageArgs,
+}
+
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct ApprovalsListArgs {
     /// Only approvals with this status.
@@ -341,6 +358,24 @@ impl Backend {
             Change::Applied(()) => json!({ "status": "deleted", "key": args.key, "environment": env.name }),
             Change::Held(approval) => held(&approval),
         })
+    }
+
+    pub fn alerts_list(&self, args: &AlertsListArgs) -> Result<Value> {
+        let client = self.client()?;
+        let resolver = self.resolver()?;
+        let ws = resolver.workspace(None)?;
+        let project_id = match args.project.as_deref() {
+            Some(sel) => Some(resolver.project(Some(sel), Some(&ws.id))?.id),
+            None => None,
+        };
+        let status = args.status.map(|s| match s {
+            AlertStatus::Firing => "firing",
+            AlertStatus::Resolved => "resolved",
+        });
+        Ok(collect_pages(&page_request(&args.page), |limit, cursor| {
+            client.alerts_page(&ws.id, status, project_id.as_deref(), limit, cursor)
+        })?
+        .raw)
     }
 
     pub fn approvals_list(&self, args: &ApprovalsListArgs) -> Result<Value> {

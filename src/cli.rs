@@ -84,6 +84,9 @@ pub enum Command {
     /// Environment variables (values are write-only)
     #[command(subcommand, visible_aliases = ["var", "env-vars"])]
     Vars(VarsCmd),
+    /// Alerts: what needs somebody now, and what did
+    #[command(subcommand, visible_alias = "alert")]
+    Alerts(AlertsCmd),
     /// Approval requests (deciding them is done by a human in the dashboard)
     #[command(subcommand, visible_alias = "approval")]
     Approvals(ApprovalsCmd),
@@ -1019,6 +1022,34 @@ pub enum VarsCmd {
     Import {
         /// Path of the .env file
         file: PathBuf,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum AlertStatus {
+    Firing,
+    Resolved,
+}
+
+impl AlertStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Firing => "firing",
+            Self::Resolved => "resolved",
+        }
+    }
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AlertsCmd {
+    /// List alerts: those that are firing first, then the newest
+    #[command(visible_alias = "ls")]
+    List {
+        /// Only this status
+        #[arg(long, value_enum)]
+        status: Option<AlertStatus>,
+        #[command(flatten)]
+        page: PageArgs,
     },
 }
 
@@ -2069,6 +2100,8 @@ mod tests {
             ErrorKind::ArgumentConflict
         );
         assert_eq!(parse(&["projects", "list", "--limit", "0"]).unwrap_err().kind(), ErrorKind::ValueValidation);
+        assert!(parse(&["alerts", "list", "--status", "firing", "--all"]).is_ok());
+        assert_eq!(parse(&["alerts", "list", "--status", "pending"]).unwrap_err().kind(), ErrorKind::InvalidValue);
         assert!(parse(&["approvals", "list", "--status", "pending", "--all"]).is_ok());
         assert_eq!(parse(&["approvals", "list", "--status", "maybe"]).unwrap_err().kind(), ErrorKind::InvalidValue);
     }

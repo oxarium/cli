@@ -1048,7 +1048,7 @@ fn mcp_end_to_end() {
     assert!(info["instructions"].as_str().unwrap().contains("held_for_approval"));
 
     let tools = mcp.request("tools/list", json!({}))["result"]["tools"].as_array().unwrap().clone();
-    assert_eq!(tools.len(), 54);
+    assert_eq!(tools.len(), 55);
     let annotation = |tool: &str, hint: &str| {
         tools.iter().find(|t| t["name"] == tool).unwrap_or_else(|| panic!("{tool}"))["annotations"][hint].clone()
     };
@@ -1057,6 +1057,7 @@ fn mcp_end_to_end() {
         "project_list",
         "env_list",
         "envvar_list",
+        "alerts_list",
         "approvals_list",
         "audit_list",
         "db_list",

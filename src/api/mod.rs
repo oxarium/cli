@@ -17,7 +17,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 pub use client::{Client, Method, RequestOptions, Response, Secret};
-use models::{Approval, AuditEvent, Environment, List, Member, Page, Project, TokenInfo, Variable, Workspace};
+use models::{Alert, Approval, AuditEvent, Environment, List, Member, Page, Project, TokenInfo, Variable, Workspace};
 use url::{id_segment, query_string};
 
 use crate::error::{Error, Result};
@@ -200,7 +200,26 @@ impl Client {
         })
     }
 
-    // ------------------------------------------------------------ approvals and audit
+    // ------------------------------------------------------------ alerts, approvals and audit
+
+    /// Those that are firing first, then the newest.
+    pub fn alerts_page(
+        &self,
+        workspace_id: &str,
+        status: Option<&str>,
+        project_id: Option<&str>,
+        limit: Option<u32>,
+        cursor: Option<&str>,
+    ) -> Result<Json<Page<Alert>>> {
+        let limit = limit.map(|l| l.to_string());
+        let query = query_string(&[
+            ("status", status),
+            ("project_id", project_id),
+            ("limit", limit.as_deref()),
+            ("cursor", cursor),
+        ]);
+        self.get(&format!("/v1/workspaces/{}/alerts{query}", id_segment("workspace", workspace_id)?))
+    }
 
     pub fn approvals_page(
         &self,
