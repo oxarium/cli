@@ -4,6 +4,7 @@
 //! the raw JSON (`--json` prints the latter unchanged). Changes that the API
 //! may hold for approval return [`Change`].
 
+pub mod app_backups;
 pub mod apps;
 pub mod billing;
 mod client;

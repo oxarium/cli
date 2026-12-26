@@ -5,11 +5,11 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use super::{Ctx, deploy};
-use crate::api::apps::{App, AppCheck, AppSource, AppSummary, ProjectApp};
+use super::{Ctx, app_backups, deploy};
+use crate::api::apps::{App, AppCheck, AppSource, AppSummary, ProjectApp, UpdateDisks};
 use crate::api::{Client, Json};
 use crate::apps::source::{Asked, pairs};
-use crate::apps::{self, Update};
+use crate::apps::{self, Update, backups};
 use crate::brand::BIN_NAME;
 use crate::cli::{AppsArgs, AppsCmd, AppsInstallArgs, AppsUpdateArgs, ComposeArgs, WaitArgs};
 use crate::context::project_page;
@@ -32,6 +32,9 @@ pub fn run(ctx: &Ctx, args: AppsArgs) -> Result<Exit> {
         AppsCmd::Show { app: None } => installed(ctx),
         AppsCmd::Install(args) => install(ctx, &args),
         AppsCmd::Update(args) => update(ctx, &args),
+        AppsCmd::Backups => app_backups::list(ctx),
+        AppsCmd::Backup => app_backups::back_up(ctx),
+        AppsCmd::Restore(args) => app_backups::restore(ctx, &args),
     }
 }
 
@@ -225,7 +228,7 @@ fn update(ctx: &Ctx, args: &AppsUpdateArgs) -> Result<Exit> {
     let client = &session.client;
     let project = session.resolver().project(ctx.global.project.as_deref(), ctx.global.workspace.as_deref())?;
     let current = client.project_app(&project.id)?;
-    let update = apps::update(&current.value, &asked, args.again)?;
+    let update = apps::update(&current.value, &asked, args.again || args.empty_disks)?;
     if update == Update::UpToDate {
         // No error: a script may ask every night.
         ctx.show(&current, |app| ctx.out.success(&format!("{} is up to date", display(&app.name))));
@@ -244,25 +247,26 @@ fn update(ctx: &Ctx, args: &AppsUpdateArgs) -> Result<Exit> {
             return Ok(exit);
         }
     }
+    let disks = UpdateDisks { without_backup: args.without_backup, empty: args.empty_disks };
     let updated = asked
-        .send(|source| client.update_app(&project.id, source, ctx.reason()))
-        .map_err(|e| apps::explained(e, &asked.file))?;
+        .send(|source| client.update_app(&project.id, source, disks, ctx.reason()))
+        .map_err(|e| backups::update_error(apps::explained(e, &asked.file)))?;
     unused_note(ctx, &asked);
     follow(ctx, client, &updated.value.deployment_id, &updated.raw, &args.wait)
 }
 
 /// The app store knows a project's production environment only. A flag that would be passed over in silence is refused.
-fn in_production(ctx: &Ctx) -> Result<()> {
+pub fn in_production(ctx: &Ctx) -> Result<()> {
     match ctx.global.env {
         Some(_) => Err(Error::usage(format!(
-            "apps are installed and updated in production; `{BIN_NAME} deploy --compose` takes --env"
+            "an app is what runs in its project's production; `{BIN_NAME} deploy --compose` takes --env"
         ))),
         None => Ok(()),
     }
 }
 
 /// Follows the deployment that was made, or prints what the server answered.
-fn follow(ctx: &Ctx, client: &Client, deployment_id: &str, answer: &Value, wait: &WaitArgs) -> Result<Exit> {
+pub fn follow(ctx: &Ctx, client: &Client, deployment_id: &str, answer: &Value, wait: &WaitArgs) -> Result<Exit> {
     if ctx.out.is_json() && !deploy::should_wait(ctx, wait) {
         ctx.out.json_value(answer);
         return Ok(Exit::Ok);

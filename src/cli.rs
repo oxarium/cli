@@ -352,6 +352,12 @@ pub enum AppsCmd {
     Install(Box<AppsInstallArgs>),
     /// Take the newest version of the project's app, or a changed compose file (-f)
     Update(Box<AppsUpdateArgs>),
+    /// The backups of the app's disks: one each night, one before each update
+    Backups,
+    /// Back up the app's disks now
+    Backup,
+    /// Bring the disks of a backup back, with the version of the app that ran at that time
+    Restore(Box<AppsRestoreArgs>),
 }
 
 #[derive(Debug, Args)]
@@ -387,9 +393,33 @@ pub struct AppsUpdateArgs {
     /// Deploy it once more, also when there is nothing newer
     #[arg(long)]
     pub again: bool,
+    /// Do not back up the app's disks first: for an app whose backup fails
+    #[arg(long)]
+    pub without_backup: bool,
+    /// Start an app whose disks went with a lost server with empty ones
+    #[arg(long)]
+    pub empty_disks: bool,
     /// Only show what the update would create and what it asks for
     #[arg(long)]
     pub check: bool,
+    #[command(flatten)]
+    pub wait: WaitArgs,
+}
+
+#[derive(Debug, Args)]
+pub struct AppsRestoreArgs {
+    /// Id of the backup, as `apps backups` shows it
+    #[arg(required_unless_present = "undo", conflicts_with = "undo")]
+    pub backup: Option<String>,
+    /// Keep the version of the app that runs now
+    #[arg(long, conflicts_with = "undo")]
+    pub keep_version: bool,
+    /// Take the last restore back, within 24 hours
+    #[arg(long)]
+    pub undo: bool,
+    /// Do not ask for confirmation (required without a terminal)
+    #[arg(long, short)]
+    pub yes: bool,
     #[command(flatten)]
     pub wait: WaitArgs,
 }

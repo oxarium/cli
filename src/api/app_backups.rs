@@ -1,0 +1,139 @@
+//! The backups of an app's disks (`contract/app-backups.md`): one each night, one before each update, and one whenever
+//! somebody asks. A restore fills new disks while the app goes on, and restarts it with them.
+
+use serde::Deserialize;
+use serde_json::json;
+
+use super::apps::{not_an_app, project_path};
+use super::url::id_segment;
+use super::{Change, Client, Json, Method, RequestOptions};
+use crate::error::Result;
+
+/// How far a backup or a restore is.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct DisksProgress {
+    /// `reading`, `standing_still`, `sending`, `deleting`, `restoring` or `checking`.
+    pub phase: String,
+    pub done_bytes: u64,
+    pub bytes: u64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct AppBackup {
+    pub id: String,
+    /// `night`, `update` or `asked`.
+    pub why: String,
+    /// `waiting`, `running`, `done` or `failed`.
+    pub state: String,
+    pub created_at: String,
+    /// The time of which the disks are.
+    pub moment: Option<String>,
+    /// False: made while the app was writing.
+    pub whole: Option<bool>,
+    pub bytes: Option<u64>,
+    pub progress: Option<DisksProgress>,
+    /// A word for why it failed.
+    pub problem: Option<String>,
+}
+
+/// The newest restore, also one that is over.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct AppRestore {
+    /// It takes the restore before it back.
+    pub undo: bool,
+    /// `waiting`, `running`, `filled` (the app starts with the disks), `done` or `failed`.
+    pub state: String,
+    pub created_at: String,
+    pub progress: Option<DisksProgress>,
+    pub problem: Option<String>,
+}
+
+/// Once a month everything in the newest backup is read.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct AppBackupCheck {
+    /// False: something in it is damaged, and everything is being saved anew.
+    pub ok: Option<bool>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct AppBackups {
+    /// The newest first.
+    pub data: Vec<AppBackup>,
+    /// Why none are made: `no_storage`, `no_disks`, `agent_too_old` or `disks_lost`.
+    pub reason: Option<String>,
+    pub next_at: Option<String>,
+    /// All of it in the storage.
+    pub bytes_stored: Option<u64>,
+    /// They are on the app's own server, and lost with it.
+    pub on_this_server: bool,
+    pub check: AppBackupCheck,
+    pub restore: Option<AppRestore>,
+    /// Until then the last restore can be taken back.
+    pub undo_until: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct AppRestoreStarted {
+    pub deployment_id: String,
+    /// Not in the backup, but in use before: they stay as they are.
+    #[serde(default)]
+    pub kept_disks: Vec<String>,
+    /// Neither in the backup nor in use before.
+    #[serde(default)]
+    pub empty_disks: Vec<String>,
+}
+
+/// Which version of the app a restore starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RestoreVersion {
+    /// The one that ran at the time of the backup, because old files want the old images.
+    Then,
+    /// The one that runs now.
+    Now,
+}
+
+impl RestoreVersion {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Then => "then",
+            Self::Now => "now",
+        }
+    }
+}
+
+fn reason_only(reason: Option<&str>) -> RequestOptions<'_> {
+    RequestOptions { reason, ..RequestOptions::default() }
+}
+
+impl Client {
+    pub fn app_backups(&self, project_id: &str) -> Result<Json<AppBackups>> {
+        self.get(&project_path(project_id, "/backups")?).map_err(not_an_app)
+    }
+
+    /// Made as soon as the app's server has the time. One that waits already is the one.
+    pub fn back_up_app(&self, project_id: &str, reason: Option<&str>) -> Result<Change<Json<AppBackup>>> {
+        self.change_json(Method::Post, &project_path(project_id, "/backups")?, None, &reason_only(reason))
+    }
+
+    /// Puts the disks of a backup in the place of the app's disks.
+    pub fn restore_app(
+        &self,
+        project_id: &str,
+        backup_id: &str,
+        version: RestoreVersion,
+        reason: Option<&str>,
+    ) -> Result<Change<Json<AppRestoreStarted>>> {
+        let body = json!({ "backup_id": id_segment("backup", backup_id)?, "version": version.as_str() });
+        self.change_json(Method::Post, &project_path(project_id, "/restore")?, Some(&body), &reason_only(reason))
+    }
+
+    /// Back to the disks and the version from before the last restore.
+    pub fn undo_app_restore(&self, project_id: &str, reason: Option<&str>) -> Result<Change<Json<AppRestoreStarted>>> {
+        self.change_json(Method::Delete, &project_path(project_id, "/restore")?, None, &reason_only(reason))
+    }
+}

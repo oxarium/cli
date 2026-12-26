@@ -12,10 +12,10 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::tools::Backend;
-use crate::api::apps::{AppCheck, ProjectApp};
+use crate::api::apps::{AppCheck, ProjectApp, UpdateDisks};
 use crate::api::{Client, Json};
 use crate::apps::source::Asked;
-use crate::apps::{self, Update};
+use crate::apps::{self, Update, backups};
 use crate::context::project_page;
 use crate::error::{Error, Result};
 
@@ -124,6 +124,10 @@ pub struct AppsUpdateArgs {
     pub file: FileArgs,
     /// Deploy it once more, also when there is nothing newer (e.g. after a failed install). Default false.
     pub again: Option<bool>,
+    /// Do not back up the app's disks first. Only when that backup fails and the user agrees. Default false.
+    pub without_backup: Option<bool>,
+    /// Start an app whose disks went with a lost server with empty ones. Only when the user says so. Default false.
+    pub empty_disks: Option<bool>,
     /// Wait up to this many seconds (max 120) for the deployment to finish or to be held. Default 0.
     #[schemars(range(min = 0, max = 120))]
     pub wait_seconds: Option<u64>,
@@ -180,7 +184,7 @@ fn env_path(path: &str) -> Result<&Path> {
 }
 
 /// The object with these keys only.
-fn pick(raw: &Value, keys: &[&str]) -> Value {
+pub(super) fn pick(raw: &Value, keys: &[&str]) -> Value {
     let of = |key: &&str| raw.get(*key).map(|value| ((*key).to_owned(), value.clone()));
     Value::Object(keys.iter().filter_map(of).collect())
 }
@@ -308,7 +312,11 @@ impl Backend {
         let project = self.project(args.project.as_deref())?;
         let client = self.client()?;
         let current: Json<ProjectApp> = client.project_app(&project.id)?;
-        let update = apps::update(&current.value, &asked, args.again.unwrap_or(false))?;
+        let disks = UpdateDisks {
+            without_backup: args.without_backup.unwrap_or(false),
+            empty: args.empty_disks.unwrap_or(false),
+        };
+        let update = apps::update(&current.value, &asked, args.again.unwrap_or(false) || disks.empty)?;
         if update == Update::UpToDate {
             return Ok(json!({
                 "status": "up_to_date",
@@ -322,7 +330,9 @@ impl Backend {
         {
             return Ok(not_yet(&check, &asked));
         }
-        let updated = asked.send(|source| client.update_app(&project.id, source, args.reason.as_deref()))?;
+        let updated = asked
+            .send(|source| client.update_app(&project.id, source, disks, args.reason.as_deref()))
+            .map_err(backups::update_error)?;
         let deployment = client.deployment(&updated.value.deployment_id)?;
         let mut value = self.settle(client, deployment, args.wait_seconds)?;
         if let Some(object) = value.as_object_mut() {

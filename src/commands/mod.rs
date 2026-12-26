@@ -4,6 +4,7 @@
 mod agents_md;
 mod alerts;
 mod analytics;
+mod app_backups;
 mod approvals;
 mod apps;
 mod attributes;

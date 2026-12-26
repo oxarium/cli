@@ -1,6 +1,7 @@
 //! What the commands and the MCP tools of the app store share: searching the catalogue, and the words for what a check
 //! found. Everything here that comes from an app or a compose file was written by strangers.
 
+pub mod backups;
 pub mod source;
 
 use std::collections::BTreeSet;

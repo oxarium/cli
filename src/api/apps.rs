@@ -12,7 +12,7 @@ use super::models::{DeploymentCreated, Project};
 use super::url::{app_slug, id_segment};
 use super::{Client, Json, Method, RequestOptions};
 use crate::brand;
-use crate::error::Result;
+use crate::error::{Error, Result};
 
 /// The server asks the registries about the images of a file before it answers.
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(90);
@@ -248,8 +248,25 @@ fn workspace_path(workspace_id: &str, rest: &str) -> Result<String> {
     Ok(format!("/v1/workspaces/{}/apps{rest}", id_segment("workspace", workspace_id)?))
 }
 
-fn project_path(project_id: &str, rest: &str) -> Result<String> {
+pub(super) fn project_path(project_id: &str, rest: &str) -> Result<String> {
     Ok(format!("/v1/projects/{}/app{rest}", id_segment("project", project_id)?))
+}
+
+/// A project without an app answers `404` to everything about it.
+pub(super) fn not_an_app(error: Error) -> Error {
+    error.with_hint_for(
+        "not_found",
+        format!("This project was not installed as an app. `{} apps` lists what can be.", brand::BIN_NAME),
+    )
+}
+
+/// What an update does about the app's disks.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct UpdateDisks {
+    /// They are not backed up first.
+    pub without_backup: bool,
+    /// Those that went with a lost server begin empty.
+    pub empty: bool,
 }
 
 impl Client {
@@ -296,12 +313,7 @@ impl Client {
 
     /// The app that the project was installed from; `404` for every other project.
     pub fn project_app(&self, project_id: &str) -> Result<Json<ProjectApp>> {
-        self.get(&project_path(project_id, "")?).map_err(|e| {
-            e.with_hint_for(
-                "not_found",
-                format!("This project was not installed as an app. `{} apps` lists what can be.", brand::BIN_NAME),
-            )
-        })
+        self.get(&project_path(project_id, "")?).map_err(not_an_app)
     }
 
     /// The catalogue's newest revision, or a changed file. Without either it is the same once more.
@@ -309,9 +321,16 @@ impl Client {
         &self,
         project_id: &str,
         source: &AppSource,
+        disks: UpdateDisks,
         reason: Option<&str>,
     ) -> Result<Json<AppDeployment>> {
-        self.post_slowly(&project_path(project_id, "/update")?, source.body(), reason)
+        let mut body = source.body();
+        for (name, wanted) in [("without_backup", disks.without_backup), ("empty_disks", disks.empty)] {
+            if wanted {
+                body.insert(name.to_owned(), json!(true));
+            }
+        }
+        self.post_slowly(&project_path(project_id, "/update")?, body, reason)
     }
 
     /// A deployment whose source is a compose file, in a project that exists.

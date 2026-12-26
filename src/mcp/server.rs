@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use super::analytics::{
     AttributionArgs, FunnelArgs, OverviewArgs, PathsArgs, QueryArgs, RealtimeArgs, RetentionArgs, SqlArgs, UserArgs,
 };
+use super::app_backups::{AppsBackupArgs, AppsBackupsArgs, AppsRestoreArgs};
 use super::apps::{AppsCheckArgs, AppsInstallArgs, AppsSearchArgs, AppsUpdateArgs};
 use super::billing::{
     AnalyticsArgs, AttributeDefineArgs, ConnectionArgs, LedgerAdjustArgs, LedgerBalanceArgs, PaymentsListArgs,
@@ -50,7 +51,8 @@ when the verification passes; production and DNS change only after a human appro
 request. Never report a cutover as done while its status is \"held_for_approval\". \
 An app (apps_search) or a compose file installs as a project of its own: call apps_check first and show its \
 summary. Ask the user for everything in `needs`; never make an answer up. How to sign in to a new app the \
-first time is shown only in the dashboard, on `app_page`. \
+first time is shown only in the dashboard, on `app_page`. Its disks are backed up every night and before each \
+update; apps_restore brings them back. \
 When something does not work, or after a deployment, alerts_list with status \"firing\" says what the platform has noticed. \
 ledger_adjust repeated with the same arguments applies once; amounts are whole numbers of the smallest unit. \
 Payment credentials are write-only: pass them or set OXA_<PROVIDER>_<FIELD> in this server's environment. \
@@ -350,6 +352,38 @@ impl Server {
     )]
     async fn apps_update(&self, Parameters(args): Parameters<AppsUpdateArgs>) -> CallToolResult {
         self.call(move |b| b.apps_update(&args)).await
+    }
+
+    #[tool(
+        name = "apps_backups",
+        description = "List the backups of an app's disks, why none are made, the last restore and how long it can be undone.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn apps_backups(&self, Parameters(args): Parameters<AppsBackupsArgs>) -> CallToolResult {
+        self.call(move |b| b.apps_backups(&args)).await
+    }
+
+    #[tool(
+        name = "apps_backup",
+        description = "Back up an app's disks now, while the app goes on. Waits for approval.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn apps_backup(&self, Parameters(args): Parameters<AppsBackupArgs>) -> CallToolResult {
+        self.call(move |b| b.apps_backup(&args)).await
+    }
+
+    #[tool(
+        name = "apps_restore",
+        description = "Restart an app with its disks from a backup, or undo the last restore (24 hours). Waits for approval.",
+        annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = false, open_world_hint = false)
+    )]
+    async fn apps_restore(&self, Parameters(args): Parameters<AppsRestoreArgs>) -> CallToolResult {
+        self.call(move |b| b.apps_restore(&args)).await
     }
 
     #[tool(

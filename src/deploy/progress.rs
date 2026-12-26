@@ -75,6 +75,11 @@ pub fn failure_hint(message: &str) -> Option<&'static str> {
              listen on $PORT."
         }
         "insufficient_capacity" => "No node had room; try again later or ask the operator.",
+        "backup_failed" => {
+            "The backup before the update failed, so the app was left as it is. `oxa apps backups` says why; `oxa apps \
+             update --again --without-backup` updates without one."
+        }
+        "restore_failed" => "The disks could not be brought back, so the app was left as it is.",
         "approval_rejected" => "A human rejected the release; nothing changed in the environment.",
         "approval_expired" => "Nobody decided in time; nothing changed in the environment. Deploy again to ask again.",
         _ => return None,
