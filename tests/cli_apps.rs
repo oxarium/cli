@@ -268,13 +268,14 @@ fn without_an_answer_nothing_is_installed() {
 
 #[test]
 fn names_of_an_env_file_that_the_app_does_not_use_stay_here() {
-    let unknown =
-        refused(json!([{"field": "values.EDITOR", "code": "unknown"}, {"field": "values.PAGER", "code": "unknown"}]));
+    let unknown = || {
+        refused(json!([{"field": "values.EDITOR", "code": "unknown"}, {"field": "values.PAGER", "code": "unknown"}]))
+    };
     let replies = vec![
         ok(workspaces()),
         umami(),
         check(json!({})),
-        unknown,
+        unknown(),
         installed(),
         deployment("queued"),
         console(),
@@ -287,6 +288,15 @@ fn names_of_an_env_file_that_the_app_does_not_use_stay_here() {
     out.expect(0);
     assert!(out.stderr.contains("not sent to it: EDITOR, PAGER"), "{}", out.stderr);
     assert_eq!(body(&mock.requests()[4])["values"], json!({"ADMIN_EMAIL": "ana@example.com"}));
+
+    // A script reads the server's answer, and the names beside it.
+    let mock = Mock::start(vec![ok(workspaces()), umami(), unknown(), installed()]);
+    let sb = mock.sandbox();
+    std::fs::write(sb.work().join(".env"), "EDITOR=vi\nPAGER=less\n").unwrap();
+    let out = sb.run(&["--json", "apps", "install", "umami", "--env-file", ".env"], "");
+    out.expect(0);
+    assert_eq!(out.json()["deployment_id"], DEPLOYMENT);
+    assert!(out.stderr.contains("not sent to it: EDITOR, PAGER"), "{}", out.stderr);
 
     // A name that somebody typed is a mistake to be told.
     let unknown = refused(json!([{"field": "values.ADMIN_MAIL", "code": "unknown"}]));

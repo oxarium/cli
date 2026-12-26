@@ -159,9 +159,9 @@ pub fn found_note(ctx: &Ctx, asked: &Asked) {
     }
 }
 
-/// The names of the `.env` file that stayed here.
+/// The names of the `.env` file that stayed here. A script is told as well: one of them may be a slip of the pen.
 pub fn unused_note(ctx: &Ctx, asked: &Asked) {
-    if !asked.unused.is_empty() && !ctx.out.is_json() {
+    if !asked.unused.is_empty() {
         let names = display(&asked.unused.join(", "));
         ctx.out.note(&format!("Not used by the app, and not sent to it: {names}"));
     }
