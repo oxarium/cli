@@ -238,9 +238,7 @@ impl Client {
 
 fn variable_path(environment_id: &str, key: &str) -> Result<String> {
     if !url::is_valid_key(key) {
-        return Err(Error::invalid(format!(
-            "invalid variable key {key:?}: use A-Z, 0-9 and _, not starting with a digit (max 128)"
-        )));
+        return Err(Error::invalid(format!("invalid variable key {key:?}: {}", url::KEY_RULE)));
     }
     Ok(format!("/v1/environments/{}/variables/{key}", id_segment("environment", environment_id)?))
 }

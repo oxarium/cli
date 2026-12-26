@@ -903,7 +903,7 @@ pub enum VarsCmd {
     List,
     /// Create or replace a variable; the value is read from stdin or a hidden prompt
     Set {
-        /// Key: A-Z, 0-9 and _, not starting with a digit
+        /// Key: letters, digits and _, not starting with a digit
         key: String,
         /// The value (visible in shell history and the process list; prefer stdin)
         #[arg(long, value_name = "VALUE", conflicts_with = "from_file")]

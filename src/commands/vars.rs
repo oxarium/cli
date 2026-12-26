@@ -14,7 +14,7 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use super::Ctx;
-use crate::api::url::is_valid_key;
+use crate::api::url::{KEY_RULE, is_valid_key};
 use crate::api::{Change, Client};
 use crate::cli::VarsCmd;
 use crate::dotenv;
@@ -129,13 +129,7 @@ pub fn run(ctx: &Ctx, cmd: VarsCmd) -> Result<Exit> {
 }
 
 fn check_key(key: &str) -> Result<()> {
-    if is_valid_key(key) {
-        Ok(())
-    } else {
-        Err(Error::invalid(format!(
-            "invalid variable key {key:?}: use A-Z, 0-9 and _, not starting with a digit (max 128)"
-        )))
-    }
+    if is_valid_key(key) { Ok(()) } else { Err(Error::invalid(format!("invalid variable key {key:?}: {KEY_RULE}"))) }
 }
 
 fn check_value_size(key: &str, value: &str) -> Result<()> {

@@ -130,14 +130,17 @@ pub fn id_segment<'a>(what: &str, id: &'a str) -> Result<&'a str> {
     if is_uuid(id) { Ok(id) } else { Err(Error::usage(format!("invalid {what} id {id:?}: expected a UUID"))) }
 }
 
-/// Variable keys: `^[A-Z_][A-Z0-9_]{0,127}$` (contract).
+/// Names of variables: `^[A-Za-z_][A-Za-z0-9_]{0,127}$` (contract).
 pub fn is_valid_key(key: &str) -> bool {
     let b = key.as_bytes();
     !b.is_empty()
         && b.len() <= 128
-        && (b[0].is_ascii_uppercase() || b[0] == b'_')
-        && b.iter().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || *c == b'_')
+        && !b[0].is_ascii_digit()
+        && b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_')
 }
+
+/// [`is_valid_key`] in words.
+pub const KEY_RULE: &str = "use letters, digits and _, not starting with a digit (max 128)";
 
 /// Builds `?a=b&c=d` from the present parameters (RFC 3986 percent-encoding).
 pub fn query_string(params: &[(&str, Option<&str>)]) -> String {
@@ -244,7 +247,7 @@ mod tests {
         assert!(is_valid_key("DATABASE_URL"));
         assert!(is_valid_key("_X1"));
         assert!(!is_valid_key("1X"));
-        assert!(!is_valid_key("lower"));
+        assert!(is_valid_key("lower_Case2"), "compose files have such names");
         assert!(!is_valid_key("A-B"));
         assert!(!is_valid_key(""));
         assert!(!is_valid_key(&"A".repeat(129)));

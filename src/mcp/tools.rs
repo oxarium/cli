@@ -129,7 +129,7 @@ pub struct EnvvarListArgs {
 
 #[derive(Deserialize, JsonSchema)]
 pub struct EnvvarSetArgs {
-    /// Variable key: A-Z, 0-9, _; not starting with a digit.
+    /// Variable key: letters, digits and _; not starting with a digit.
     pub key: String,
     /// Value (max 32 KiB). Write-only: it is never returned.
     pub value: String,
@@ -324,7 +324,7 @@ impl Backend {
 
     pub fn envvar_set(&self, args: &EnvvarSetArgs) -> Result<Value> {
         if !crate::api::url::is_valid_key(&args.key) {
-            return Err(Error::invalid("invalid key: use A-Z, 0-9 and _, not starting with a digit (max 128)"));
+            return Err(Error::invalid(format!("invalid key: {}", crate::api::url::KEY_RULE)));
         }
         let project = self.project(args.project.as_deref())?;
         let env = self.resolver()?.environment(&project, Some(&args.environment))?;
