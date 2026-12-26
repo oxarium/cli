@@ -158,7 +158,7 @@ impl Client {
         self.change_json(Method::Post, &project_path(project_id, "/restore")?, Some(&body), &reason_only(reason))
     }
 
-    /// Back to the disks and the version from before the last restore.
+    /// Back to the data and the version from before the last restore.
     pub fn undo_app_restore(&self, project_id: &str, reason: Option<&str>) -> Result<Change<Json<AppRestoreStarted>>> {
         self.change_json(Method::Delete, &project_path(project_id, "/restore")?, None, &reason_only(reason))
     }

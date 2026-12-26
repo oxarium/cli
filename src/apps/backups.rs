@@ -46,7 +46,7 @@ pub fn problem_text(problem: Option<&str>) -> &'static str {
         "too_deep" => "folders lie more than 256 deep inside of each other",
         "no_disks" => "the app had nothing to back up any more",
         "database" => "the app's database could not be read or written",
-        "not_started" => "the app did not start with these disks, so it runs with the ones from before",
+        "not_started" => "the app did not start with this backup, so it runs with what it had before",
         "canceled" => "it was canceled",
         "superseded" => "another deployment came first",
         _ => "something went wrong on its server",
@@ -113,7 +113,7 @@ pub fn notes(backups: &AppBackups) -> Vec<String> {
     }
     notes.extend(backups.restore.as_ref().and_then(restore_text));
     if let Some(until) = &backups.undo_until {
-        notes.push(format!("The disks from before the last restore are kept until {} (UTC).", short_time(until)));
+        notes.push(format!("What the app had before the last restore is kept until {} (UTC).", short_time(until)));
     }
     notes
 }
@@ -157,16 +157,19 @@ pub fn to_restore<'a>(backups: &'a AppBackups, id: &str) -> Result<&'a AppBackup
 }
 
 /// What a restore that brings the databases of `coming` back does, when the app has one in the shared Postgres.
-pub fn what_comes_back<'a>(backups: &AppBackups, coming: impl IntoIterator<Item = &'a String>) -> Option<&'static str> {
-    if backups.databases.is_empty() {
-        return None;
-    }
+pub fn what_comes_back<'a>(backups: &AppBackups, coming: impl IntoIterator<Item = &'a String>) -> Option<String> {
     let coming: Vec<&String> = coming.into_iter().collect();
-    Some(if backups.databases.iter().all(|database| coming.contains(&&database.service)) {
-        "This brings back the files and the database of that time."
-    } else {
-        "This brings back the files. The app's database stays as it is now."
-    })
+    let all = backups.databases.iter().map(|database| &database.service);
+    let stay: Vec<&str> = all.filter(|service| !coming.contains(service)).map(String::as_str).collect();
+    let both = "This brings back the files and the database of that time.";
+    match stay.len() {
+        _ if backups.databases.is_empty() => None,
+        0 => Some(both.to_owned()),
+        count if count == backups.databases.len() => {
+            Some("This brings back the files. The app's database stays as it is now.".to_owned())
+        }
+        _ => Some(format!("{both} Not in it, and as it is now: {}.", display(&stay.join(", ")))),
+    }
 }
 
 /// There is a restore to take back.
@@ -267,9 +270,9 @@ mod tests {
                 "Backups are off: this server has no storage for them yet.",
                 "The newest backup is damaged. A new one is being made.",
                 "They are on the app's own server. If it is lost, so are they.",
-                "The restore of 2026-12-26 10:00:00 failed: the app did not start with these disks, so it runs with the \
-                 ones from before.",
-                "The disks from before the last restore are kept until 2026-12-27 10:00:00 (UTC).",
+                "The restore of 2026-12-26 10:00:00 failed: the app did not start with this backup, so it runs with \
+                 what it had before.",
+                "What the app had before the last restore is kept until 2026-12-27 10:00:00 (UTC).",
             ]
         );
     }
@@ -283,12 +286,15 @@ mod tests {
         };
         let db = |backed_up: bool| json!([{"service": "db", "backed_up": backed_up, "reason": null}]);
         let saved = json!([{"service": "db", "bytes": 4096, "disk_bytes": 8192}]);
-        let both = "This brings back the files and the database of that time.";
-        let files = "This brings back the files. The app's database stays as it is now.";
+        let both = "This brings back the files and the database of that time.".to_owned();
+        let files = "This brings back the files. The app's database stays as it is now.".to_owned();
         assert_eq!(said(json!([]), json!([])), (None, 2));
-        assert_eq!(said(db(true), saved), (Some(both), 2));
-        assert_eq!(said(db(true), json!([])), (Some(files), 2));
+        assert_eq!(said(db(true), saved.clone()), (Some(both.clone()), 2));
+        assert_eq!(said(db(true), json!([])), (Some(files.clone()), 2));
         assert_eq!(said(db(false), json!([])), (Some(files), 3));
+        let mut two = db(true);
+        two.as_array_mut().unwrap().push(json!({"service": "stats", "backed_up": true, "reason": null}));
+        assert_eq!(said(two, saved), (Some(format!("{both} Not in it, and as it is now: stats.")), 2));
     }
 
     #[test]

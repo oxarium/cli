@@ -62,9 +62,9 @@ pub fn back_up(ctx: &Ctx) -> Result<Exit> {
 }
 
 /// Also without a question: whoever reads what a script has done, reads this.
-fn say(ctx: &Ctx, what: Option<&str>) {
+fn say(ctx: &Ctx, what: Option<String>) {
     if let (Some(what), false) = (what, ctx.out.is_json()) {
-        ctx.out.note(what);
+        ctx.out.note(&what);
     }
 }
 
@@ -91,8 +91,8 @@ pub fn restore(ctx: &Ctx, args: &AppsRestoreArgs) -> Result<Exit> {
             backups::can_undo(&page.value)?;
             let coming = page.value.restore.iter().flat_map(|restore| &restore.databases);
             say(ctx, backups::what_comes_back(&page.value, coming));
-            let question = "Restart the app with the disks and the version from before the restore? What it has \
-                            written to them since then is gone.";
+            let question = "Restart the app with the data and the version from before the restore? What it has \
+                            written since then is gone.";
             confirm_or_yes(args.yes, question, "the app stays as it is")?;
             client.undo_app_restore(&project.id, ctx.reason())?
         }
