@@ -606,6 +606,9 @@ pub struct ServiceRuntime {
     pub image: Option<String>,
     #[serde(default)]
     pub url: Option<String>,
+    /// It was only there to do its work, and that is done.
+    #[serde(default)]
+    pub ended: bool,
     #[serde(default)]
     pub internal_host: Option<String>,
     #[serde(default)]

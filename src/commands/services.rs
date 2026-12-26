@@ -325,16 +325,18 @@ fn memory_text(bytes: u64) -> String {
 fn status_text(s: &ServiceRuntime) -> String {
     match &s.status_message {
         Some(message) => format!("{} ({message})", s.status),
+        None if s.ended => "done".to_owned(),
         None => s.status.clone(),
     }
 }
 
 fn runtime_row(s: &ServiceRuntime) -> Vec<String> {
+    let running = s.instances.iter().filter(|i| i.state == "running").count();
     vec![
         s.service_name.clone(),
         s.kind.clone(),
         status_text(s),
-        format!("{}/{}", s.instances.iter().filter(|i| i.state == "running").count(), s.replicas),
+        if s.ended { String::new() } else { format!("{running}/{}", s.replicas) },
         cpu_text(s.resources.cpu_millis),
         memory_text(s.resources.memory_bytes),
         s.tier.clone(),
@@ -427,5 +429,9 @@ mod tests {
         let bare: ServiceRuntime = serde_json::from_value(json!({"service_id": "s", "service_name": "jobs"})).unwrap();
         assert!(runtime_fields(&bare).contains(&("Sleeps after", "never".to_owned())));
         assert_eq!(runtime_row(&bare)[3..6], ["0/0".to_owned(), String::new(), String::new()]);
+        let done: ServiceRuntime = serde_json::from_value(json!({"service_id": "s", "service_name": "setup",
+            "kind": "worker", "status": "stopped", "ended": true, "replicas": 1}))
+        .unwrap();
+        assert_eq!(runtime_row(&done)[2..4], ["done".to_owned(), String::new()]);
     }
 }
