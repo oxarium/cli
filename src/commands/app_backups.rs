@@ -33,7 +33,7 @@ pub fn list(ctx: &Ctx) -> Result<Exit> {
             ctx.out.note(&note);
         }
         if page.undo_until.is_some() {
-            ctx.out.note(&format!("`{BIN_NAME} apps restore --undo` goes back to them."));
+            ctx.out.note(&format!("`{BIN_NAME} apps restore --undo` goes back to it."));
         }
     });
     Ok(Exit::Ok)
