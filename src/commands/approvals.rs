@@ -3,8 +3,8 @@
 use std::time::{Duration, Instant};
 
 use super::{Ctx, page_request};
-use crate::api::collect_pages;
 use crate::api::models::Approval;
+use crate::api::{Client, Json, collect_pages};
 use crate::brand;
 use crate::cli::ApprovalsCmd;
 use crate::error::{Error, Exit, Result};
@@ -50,13 +50,40 @@ pub fn run(ctx: &Ctx, cmd: ApprovalsCmd) -> Result<Exit> {
     Ok(Exit::Ok)
 }
 
-/// Polls `GET /v1/approvals/{id}` until it is decided or `timeout` passes.
-/// Exit 0 approved, 11 rejected, 12 expired, 10 still pending. Network
-/// errors while polling are retried (reads only); API errors end the wait.
-fn wait(ctx: &Ctx, client: &crate::api::Client, id: &str, timeout: Duration, interval: Duration) -> Result<Exit> {
+/// Exit 0 approved, 11 rejected, 12 expired, 10 still pending.
+fn wait(ctx: &Ctx, client: &Client, id: &str, timeout: Duration, interval: Duration) -> Result<Exit> {
+    let (approval, exit) = decision(ctx, client, id, timeout, interval, |a| {
+        if !ctx.out.is_json() {
+            ctx.out.note(&format!(
+                "Waiting for a workspace owner or admin to decide approval {} ({} {}); up to {}.",
+                display(&a.id),
+                display(&a.action),
+                display(&a.resource.subject()),
+                crate::timeutil::format_duration(timeout)
+            ));
+        }
+    })?;
+    if ctx.out.is_json() {
+        ctx.out.json_value(&approval.raw);
+    } else {
+        report(ctx, &approval.value, exit, timeout);
+    }
+    Ok(exit)
+}
+
+/// Polls `GET /v1/approvals/{id}` until it is decided or `timeout` passes, and calls `pending` when it is not decided
+/// yet. Network errors while polling are retried (reads only); API errors end the wait.
+pub fn decision(
+    ctx: &Ctx,
+    client: &Client,
+    id: &str,
+    timeout: Duration,
+    interval: Duration,
+    pending: impl FnOnce(&Approval),
+) -> Result<(Json<Approval>, Exit)> {
     let interval = interval.max(Duration::from_millis(50));
     let start = Instant::now();
-    let mut announced = false;
+    let mut pending = Some(pending);
     loop {
         let approval = match client.approval(id) {
             Ok(a) => a,
@@ -68,36 +95,23 @@ fn wait(ctx: &Ctx, client: &crate::api::Client, id: &str, timeout: Duration, int
             }
             Err(err) => return Err(err),
         };
-        let a = &approval.value;
-        let exit = match a.status.as_str() {
+        let exit = match approval.value.status.as_str() {
             "approved" => Exit::Ok,
             "rejected" => Exit::Rejected,
             "expired" => Exit::Expired,
             _ => Exit::HeldForApproval,
         };
         if exit != Exit::HeldForApproval || start.elapsed() + interval > timeout {
-            if ctx.out.is_json() {
-                ctx.out.json_value(&approval.raw);
-            } else {
-                report(ctx, a, exit, timeout);
-            }
-            return Ok(exit);
+            return Ok((approval, exit));
         }
-        if !announced && !ctx.out.is_json() {
-            ctx.out.note(&format!(
-                "Waiting for a workspace owner or admin to decide approval {} ({} {}); up to {}.",
-                display(&a.id),
-                display(&a.action),
-                display(&a.resource.subject()),
-                crate::timeutil::format_duration(timeout)
-            ));
-            announced = true;
+        if let Some(pending) = pending.take() {
+            pending(&approval.value);
         }
         std::thread::sleep(interval);
     }
 }
 
-fn report(ctx: &Ctx, a: &Approval, exit: Exit, timeout: Duration) {
+pub fn report(ctx: &Ctx, a: &Approval, exit: Exit, timeout: Duration) {
     let what = format!("{} {}", display(&a.action), display(&a.resource.subject()));
     let by = a.decided_by.as_ref().map(|b| format!(" by {}", display(&b.label()))).unwrap_or_default();
     let note = a.note.as_deref().map(|n| format!(": {}", display(n))).unwrap_or_default();
