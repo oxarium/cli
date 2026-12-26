@@ -5,6 +5,7 @@
 //! directory. stdout carries only JSON-RPC; nothing else is printed there.
 
 mod analytics;
+mod apps;
 pub mod billing;
 mod compute;
 mod imports;

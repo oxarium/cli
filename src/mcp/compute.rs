@@ -329,7 +329,7 @@ impl Backend {
     }
 
     /// Follows a deployment for at most `wait_seconds` and reports where it is.
-    fn settle(&self, client: &Client, first: Json<Deployment>, wait_seconds: Option<u64>) -> Result<Value> {
+    pub(super) fn settle(&self, client: &Client, first: Json<Deployment>, wait_seconds: Option<u64>) -> Result<Value> {
         let wait = wait_seconds.unwrap_or(0).min(MAX_WAIT_SECONDS);
         let deployment = if wait == 0 {
             first

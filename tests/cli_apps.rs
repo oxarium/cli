@@ -1,11 +1,11 @@
-//! `oxa apps` and `oxa deploy --compose` against a scripted API (no backend): what is sent, what is printed, and the exit
-//! codes.
+//! `oxa apps`, `oxa deploy --compose` and the MCP tools of the app store against a scripted API (no backend): what is
+//! sent, what is printed, and the exit codes.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod common;
 
-use common::{ENV, Mock, PROJECT, Reply, Sandbox, environments, ok, problem, workspaces};
+use common::{ENV, McpClient, Mock, PROJECT, Reply, Sandbox, environments, ok, problem, structured, workspaces};
 use serde_json::{Value, json};
 
 const WORKSPACE: &str = "0193b5e0-7c1a-7d2e-9f00-00000000000c";
@@ -475,4 +475,111 @@ fn a_compose_file_in_a_project_that_exists() {
         json!({"type": "compose", "compose": COMPOSE, "values": {"API_KEY": "x"}, "managed": {"db": false}})
     );
     assert_eq!((&sent["preview"]["branch"], &sent["git"]["branch"]), (&json!("new-shop"), &json!("new-shop")));
+}
+
+fn mcp(sb: &Sandbox) -> McpClient {
+    let mut client = McpClient::start(sb);
+    client.initialize("2025-06-18");
+    client
+}
+
+#[test]
+fn an_agent_finds_checks_and_installs() {
+    let replies = vec![
+        catalogue(),
+        umami(),
+        ok(workspaces()),
+        check(unanswered()),
+        umami(),
+        ok(workspaces()),
+        check(unanswered()),
+        umami(),
+        ok(workspaces()),
+        check(json!({})),
+        refused(json!([{"field": "values.EDITOR", "code": "unknown"}])),
+        installed(),
+        deployment("awaiting_approval"),
+        console(),
+        ok(workspaces()),
+        console(),
+        ok(workspaces()),
+    ];
+    let mock = Mock::start(replies);
+    let sb = mock.sandbox();
+    std::fs::write(sb.work().join(".env"), "ADMIN_EMAIL=hunter2@example.com\nEDITOR=vi\n").unwrap();
+    let mut client = mcp(&sb);
+
+    let found = client.call("apps_search", json!({"query": "statistics"}));
+    let found = structured(&found);
+    assert_eq!((&found["total"], &found["data"][0]["slug"]), (&json!(1), &json!("umami")));
+    assert_eq!(found["categories"], json!(["analytics", "automation"]));
+    assert!(found["data"][0].get("translations").is_none() && found["data"][0].get("logo_url").is_none());
+    let app = client.call("apps_search", json!({"app": "umami"}));
+    let app = structured(&app);
+    assert_eq!(app["questions"][0]["name"], "ADMIN_EMAIL");
+    assert!(app.get("compose").is_none() && app.get("settings").is_none());
+
+    let looked = client.call("apps_check", json!({"app": "umami"}));
+    let looked = structured(&looked);
+    assert_eq!((&looked["installable"], &looked["needs"][0]["type"]), (&json!(false), &json!("email")));
+    assert_eq!(looked["check"]["memory_free_mb"], 1204);
+
+    // Nothing is installed while the user has not answered.
+    let open = client.call("apps_install", json!({"app": "umami"}));
+    assert_eq!(structured(&open)["status"], "needs_answers");
+    assert_ne!(open["isError"], true, "a question is not an error: {open}");
+
+    let done = client.call("apps_install", json!({"app": "umami", "env_file": ".env", "reason": "asked for"}));
+    let done = structured(&done);
+    assert_eq!((&done["status"], &done["approval_id"]), (&json!("held_for_approval"), &json!(APPROVAL)));
+    assert_eq!((&done["project"]["slug"], &done["not_used"]), (&json!("umami"), &json!(["EDITOR"])));
+    assert_eq!(done["app_page"], "https://console.example.com/w/acme/p/umami");
+    let (_, transcript) = client.close();
+    assert!(!transcript.contains("hunter2"));
+    let requests = mock.requests();
+    assert_eq!(
+        body(&requests[11]),
+        json!({"slug": "umami", "values": {"ADMIN_EMAIL": "hunter2@example.com"}, "name": "Umami"})
+    );
+    assert_eq!(requests[11].header("x-change-reason"), Some("asked for"));
+}
+
+#[test]
+fn an_agent_updates_an_app() {
+    let current = || app_of_the_project(json!("umami"), newer());
+    let newest = || app_of_the_project(json!("umami"), Value::Null);
+    let updated: Reply = (201, vec![], json!({"deployment_id": DEPLOYMENT}).to_string());
+    let replies = vec![
+        newest(),
+        app_of_the_project(Value::Null, Value::Null),
+        ok(project()),
+        check(json!({})),
+        newest(),
+        current(),
+        ok(project()),
+        check(json!({})),
+        updated,
+        deployment("ready"),
+    ];
+    let mock = Mock::start(replies);
+    let sb = mock.sandbox();
+    shop(&sb);
+    let mut client = mcp(&sb);
+    let looked = client.call("apps_check", json!({"project": PROJECT}));
+    assert_eq!(structured(&looked)["message"], "It is up to date.");
+    let looked = client.call("apps_check", json!({"project": PROJECT, "compose_file": "shop"}));
+    let looked = structured(&looked);
+    assert_eq!((&looked["installable"], &looked["app"]["name"]), (&json!(true), &json!("Umami")));
+    assert!(looked["app"].get("login").is_none() && looked["app"].get("translations").is_none());
+    let nothing = client.call("apps_update", json!({"project": PROJECT}));
+    assert_eq!(structured(&nothing)["status"], "up_to_date");
+    let done = client.call("apps_update", json!({"project": PROJECT, "wait_seconds": 5}));
+    assert_eq!(structured(&done)["status"], "ready");
+    let secret = client.call("apps_check", json!({"compose_file": "/home/ana/.ssh/id_ed25519"}));
+    assert_eq!(secret["isError"], true);
+    client.close();
+    let requests = mock.requests();
+    assert_eq!(body(&requests[3]), json!({"compose": COMPOSE, "project_id": PROJECT}));
+    assert_eq!(body(&requests[8]), json!({}));
+    assert_eq!(requests.len(), 10);
 }
