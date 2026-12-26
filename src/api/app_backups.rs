@@ -1,5 +1,6 @@
-//! The backups of an app's disks (`contract/app-backups.md`): one each night, one before each update, and one whenever
-//! somebody asks. A restore fills new disks while the app goes on, and restarts it with them.
+//! The backups of an app's disks and of its database in the shared Postgres (`contract/app-backups.md`): one each night,
+//! one before each update, and one whenever somebody asks. A restore fills new ones while the app goes on, and restarts
+//! it with them.
 
 use serde::Deserialize;
 use serde_json::json;
@@ -19,6 +20,24 @@ pub struct DisksProgress {
     pub bytes: u64,
 }
 
+/// A database that is in a backup.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct SavedDatabase {
+    /// Its name in the compose file.
+    pub service: String,
+}
+
+/// A database that the app has in the shared Postgres now.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct AppDatabase {
+    /// Its name in the compose file.
+    pub service: String,
+    /// The next backup has it.
+    pub backed_up: bool,
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct AppBackup {
@@ -32,6 +51,7 @@ pub struct AppBackup {
     pub moment: Option<String>,
     /// False: made while the app was writing.
     pub whole: Option<bool>,
+    pub databases: Option<Vec<SavedDatabase>>,
     pub bytes: Option<u64>,
     pub progress: Option<DisksProgress>,
     /// A word for why it failed.
@@ -46,6 +66,8 @@ pub struct AppRestore {
     pub undo: bool,
     /// `waiting`, `running`, `filled` (the app starts with the disks), `done` or `failed`.
     pub state: String,
+    /// The services whose database comes back with the disks.
+    pub databases: Vec<String>,
     pub created_at: String,
     pub progress: Option<DisksProgress>,
     pub problem: Option<String>,
@@ -72,6 +94,7 @@ pub struct AppBackups {
     /// They are on the app's own server, and lost with it.
     pub on_this_server: bool,
     pub check: AppBackupCheck,
+    pub databases: Vec<AppDatabase>,
     pub restore: Option<AppRestore>,
     /// Until then the last restore can be taken back.
     pub undo_until: Option<String>,
@@ -86,6 +109,9 @@ pub struct AppRestoreStarted {
     /// Neither in the backup nor in use before.
     #[serde(default)]
     pub empty_disks: Vec<String>,
+    /// Services whose database is not in the backup: it stays as it is, and the files are older than it.
+    #[serde(default)]
+    pub kept_databases: Vec<String>,
 }
 
 /// Which version of the app a restore starts.

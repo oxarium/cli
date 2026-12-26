@@ -1,5 +1,5 @@
-//! MCP tools for the backups of an app's disks, on the same checks and words as `apps backups`, `apps backup` and
-//! `apps restore`.
+//! MCP tools for the backups of an app's disks and database, on the same checks and words as `apps backups`,
+//! `apps backup` and `apps restore`.
 
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -17,9 +17,21 @@ const LIST_DEFAULT: u32 = 10;
 const LIST_MAX: u32 = 50;
 
 /// What an agent gets of the page, and of each backup.
-const PAGE: [&str; 7] = ["reason", "next_at", "bytes_stored", "on_this_server", "check", "restore", "undo_until"];
-const BACKUP: [&str; 10] =
-    ["id", "why", "state", "created_at", "moment", "whole", "bytes", "progress", "problem", "problem_detail"];
+const PAGE: [&str; 8] =
+    ["reason", "next_at", "bytes_stored", "on_this_server", "check", "databases", "restore", "undo_until"];
+const BACKUP: [&str; 11] = [
+    "id",
+    "why",
+    "state",
+    "created_at",
+    "moment",
+    "whole",
+    "databases",
+    "bytes",
+    "progress",
+    "problem",
+    "problem_detail",
+];
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct AppsBackupsArgs {
@@ -118,6 +130,7 @@ impl Backend {
         if let Some(object) = value.as_object_mut() {
             object.insert("kept_disks".to_owned(), json!(started.value.kept_disks));
             object.insert("empty_disks".to_owned(), json!(started.value.empty_disks));
+            object.insert("kept_databases".to_owned(), json!(started.value.kept_databases));
         }
         Ok(value)
     }

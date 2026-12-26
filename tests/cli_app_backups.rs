@@ -46,7 +46,8 @@ fn held(action: &str) -> Reply {
 }
 
 fn started() -> Reply {
-    let body = json!({"deployment_id": DEPLOYMENT, "kept_disks": ["cache"], "empty_disks": []});
+    let body =
+        json!({"deployment_id": DEPLOYMENT, "kept_disks": ["cache"], "empty_disks": [], "kept_databases": ["db"]});
     (201, vec![], body.to_string())
 }
 
@@ -110,7 +111,7 @@ fn a_backup_now() {
     // What the server cannot do is not asked of it, and of nobody who approves.
     let out = sb.run(&[&["apps", "backup"][..], &HERE].concat(), "");
     out.expect(5);
-    assert!(out.stderr.contains("no disk to back up"), "{}", out.stderr);
+    assert!(out.stderr.contains("nothing to back up"), "{}", out.stderr);
     let out = sb.run(&[&["apps", "backup"][..], &HERE].concat(), "");
     out.expect(0);
     assert!(out.stdout.contains(&format!("Backup {GOOD} is asked for")), "{}", out.stdout);
@@ -123,26 +124,35 @@ fn a_backup_now() {
 #[test]
 fn a_restore_brings_the_version_of_that_time_along() {
     let gone = problem(409, "no_rollback_target");
+    let database = json!({"databases": [{"service": "db", "backed_up": false, "reason": "elsewhere"}]});
     let replies = vec![
         page(json!({})),
         held("app.restore"),
         page(json!({})),
         gone,
-        page(json!({})),
+        page(database),
         started(),
         deployment("planned", Value::Null),
     ];
     let mock = Mock::start(replies);
     let sb = mock.sandbox();
-    sb.run(&[&["apps", "restore", GOOD, "--yes"][..], &HERE].concat(), "").expect(10);
+    let out = sb.run(&[&["apps", "restore", GOOD, "--yes"][..], &HERE].concat(), "");
+    out.expect(10);
+    assert!(!out.stderr.contains("brings back"), "{}", out.stderr);
     let out = sb.run(&[&["apps", "restore", GOOD, "--yes"][..], &HERE].concat(), "");
     out.expect(5);
     assert!(out.stderr.contains("--keep-version"), "{}", out.stderr);
     let out = sb.run(&[&["apps", "restore", GOOD, "--yes", "--keep-version"][..], &HERE].concat(), "");
     out.expect(0);
-    for want in ["disk       cache  not in this backup, and stays as it is", "deployment #4 created"] {
+    for want in [
+        "disk       cache  not in this backup, and stays as it is",
+        "database   db  not in this backup, and stays as it is",
+        "deployment #4 created",
+    ] {
         assert!(out.stdout.contains(want), "{want}: {}", out.stdout);
     }
+    let said = "This brings back the files. The app's database stays as it is now.";
+    assert!(out.stderr.contains(said), "{}", out.stderr);
     let post = |version: &str| ("POST /app/restore".to_owned(), json!({"backup_id": GOOD, "version": version}));
     let requests = mock.requests();
     assert_eq!(sent(&requests)[..6], [get(), post("then"), get(), post("then"), get(), post("now")]);
@@ -171,12 +181,22 @@ fn what_cannot_be_restored_is_not_asked_for() {
 
 #[test]
 fn a_restore_is_taken_back() {
-    let undo = json!({"undo_until": "2026-12-27T10:00:00Z"});
-    let mock = Mock::start(vec![page(undo), started()]);
-    let out = mock.sandbox().run(&[&["--json", "apps", "restore", "--undo", "--yes"][..], &HERE].concat(), "");
+    let restore = json!({"backup_id": GOOD, "undo": false, "state": "done", "deployment_id": DEPLOYMENT,
+                         "disks": ["data"], "databases": ["db"], "created_at": "2026-12-26T10:00:00Z",
+                         "finished_at": "2026-12-26T10:01:00Z", "progress": null, "problem": null,
+                         "problem_detail": null});
+    let undo = json!({"undo_until": "2026-12-27T10:00:00Z", "restore": restore,
+                      "databases": [{"service": "db", "backed_up": true, "reason": null}]});
+    let mock = Mock::start(vec![page(undo.clone()), started(), page(undo), held("app.restore")]);
+    let sb = mock.sandbox();
+    let out = sb.run(&[&["--json", "apps", "restore", "--undo", "--yes"][..], &HERE].concat(), "");
     out.expect(0);
-    assert_eq!(out.json()["deployment_id"], DEPLOYMENT);
-    assert_eq!(sent(&mock.requests()), [get(), ("DELETE /app/restore".to_owned(), Value::Null)]);
+    assert_eq!((&out.json()["deployment_id"], out.stderr.as_str()), (&json!(DEPLOYMENT), ""));
+    let out = sb.run(&[&["apps", "restore", "--undo", "--yes"][..], &HERE].concat(), "");
+    out.expect(10);
+    assert!(out.stderr.contains("This brings back the files and the database of that time."), "{}", out.stderr);
+    let delete = ("DELETE /app/restore".to_owned(), Value::Null);
+    assert_eq!(sent(&mock.requests()), [get(), delete.clone(), get(), delete]);
 }
 
 #[test]
@@ -250,6 +270,7 @@ fn an_agent_backs_up_and_restores() {
     let restored = client.call("apps_restore", json!({"project": PROJECT, "backup": GOOD}));
     let restored = structured(&restored);
     assert_eq!((&restored["status"], &restored["kept_disks"]), (&json!("ready"), &json!(["cache"])));
+    assert_eq!(restored["kept_databases"], json!(["db"]));
 
     let back = client.call("apps_restore", json!({"project": PROJECT, "undo": true}));
     assert_eq!(structured(&back)["approval_id"], APPROVAL);

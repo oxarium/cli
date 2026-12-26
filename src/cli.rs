@@ -355,11 +355,11 @@ pub enum AppsCmd {
     Install(Box<AppsInstallArgs>),
     /// Take the newest version of the project's app, or a changed compose file (-f)
     Update(Box<AppsUpdateArgs>),
-    /// The backups of the app's disks: one each night, one before each update
+    /// The backups of the app: one each night, one before each update
     Backups,
-    /// Back up the app's disks now
+    /// Back up the app now
     Backup,
-    /// Bring the disks of a backup back, with the version of the app that ran at that time
+    /// Bring a backup of the app back, with the version of it that ran at that time
     Restore(Box<AppsRestoreArgs>),
 }
 
@@ -396,7 +396,7 @@ pub struct AppsUpdateArgs {
     /// Deploy it once more, also when there is nothing newer
     #[arg(long)]
     pub again: bool,
-    /// Do not back up the app's disks first: for an app whose backup fails
+    /// Do not back up the app first: for one whose backup fails
     #[arg(long)]
     pub without_backup: bool,
     /// Start an app whose disks went with a lost server with empty ones

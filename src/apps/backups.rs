@@ -11,7 +11,7 @@ use crate::sanitize::display;
 pub fn reason_text(reason: &str) -> &'static str {
     match reason {
         "no_storage" => "Backups are off: this server has no storage for them yet",
-        "no_disks" => "This app has no disk to back up",
+        "no_disks" => "This app has nothing to back up",
         "agent_too_old" => "No backups are made: the app's server needs the newest Oxarium first",
         "disks_lost" => "The app's disks went with their server and are not back yet",
         _ => "No backups are made of this app",
@@ -44,7 +44,8 @@ pub fn problem_text(problem: Option<&str>) -> &'static str {
         "server_gone" => "its server was removed",
         "too_late" => "it was not done after seven days",
         "too_deep" => "folders lie more than 256 deep inside of each other",
-        "no_disks" => "the app had no disk any more",
+        "no_disks" => "the app had nothing to back up any more",
+        "database" => "the app's database could not be read or written",
         "not_started" => "the app did not start with these disks, so it runs with the ones from before",
         "canceled" => "it was canceled",
         "superseded" => "another deployment came first",
@@ -107,6 +108,9 @@ pub fn notes(backups: &AppBackups) -> Vec<String> {
             format!("They {size} in the storage.")
         });
     }
+    if backups.databases.iter().any(|database| !database.backed_up) {
+        notes.push("The app's database is not in them. It has backups of its own.".to_owned());
+    }
     notes.extend(backups.restore.as_ref().and_then(restore_text));
     if let Some(until) = &backups.undo_until {
         notes.push(format!("The disks from before the last restore are kept until {} (UTC).", short_time(until)));
@@ -150,6 +154,19 @@ pub fn to_restore<'a>(backups: &'a AppBackups, id: &str) -> Result<&'a AppBackup
         return Err(Error::invalid(format!("this backup cannot be restored: {}", display(&state_text(backup)))));
     }
     Ok(backup)
+}
+
+/// What a restore that brings the databases of `coming` back does, when the app has one in the shared Postgres.
+pub fn what_comes_back<'a>(backups: &AppBackups, coming: impl IntoIterator<Item = &'a String>) -> Option<&'static str> {
+    if backups.databases.is_empty() {
+        return None;
+    }
+    let coming: Vec<&String> = coming.into_iter().collect();
+    Some(if backups.databases.iter().all(|database| coming.contains(&&database.service)) {
+        "This brings back the files and the database of that time."
+    } else {
+        "This brings back the files. The app's database stays as it is now."
+    })
 }
 
 /// There is a restore to take back.
@@ -255,6 +272,23 @@ mod tests {
                 "The disks from before the last restore are kept until 2026-12-27 10:00:00 (UTC).",
             ]
         );
+    }
+
+    #[test]
+    fn whether_the_database_comes_back_is_said() {
+        let said = |of_app: Value, of_backup: Value| {
+            let page = page(json!({"databases": of_app, "data": [backup(json!({"databases": of_backup}))]}));
+            let coming = page.data[0].databases.iter().flatten().map(|database| &database.service);
+            (what_comes_back(&page, coming), notes(&page).len())
+        };
+        let db = |backed_up: bool| json!([{"service": "db", "backed_up": backed_up, "reason": null}]);
+        let saved = json!([{"service": "db", "bytes": 4096, "disk_bytes": 8192}]);
+        let both = "This brings back the files and the database of that time.";
+        let files = "This brings back the files. The app's database stays as it is now.";
+        assert_eq!(said(json!([]), json!([])), (None, 2));
+        assert_eq!(said(db(true), saved), (Some(both), 2));
+        assert_eq!(said(db(true), json!([])), (Some(files), 2));
+        assert_eq!(said(db(false), json!([])), (Some(files), 3));
     }
 
     #[test]

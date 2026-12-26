@@ -1,4 +1,4 @@
-//! `apps backups`, `apps backup` and `apps restore`: the disks of the project's app.
+//! `apps backups`, `apps backup` and `apps restore`: the disks and the database of the project's app.
 
 use super::apps::{follow, in_production};
 use super::{Ctx, Session, confirm_or_yes};
@@ -61,6 +61,13 @@ pub fn back_up(ctx: &Ctx) -> Result<Exit> {
     }
 }
 
+/// Also without a question: whoever reads what a script has done, reads this.
+fn say(ctx: &Ctx, what: Option<&str>) {
+    if let (Some(what), false) = (what, ctx.out.is_json()) {
+        ctx.out.note(what);
+    }
+}
+
 pub fn restore(ctx: &Ctx, args: &AppsRestoreArgs) -> Result<Exit> {
     in_production(ctx)?;
     let session = ctx.session()?;
@@ -69,9 +76,11 @@ pub fn restore(ctx: &Ctx, args: &AppsRestoreArgs) -> Result<Exit> {
     let started = match &args.backup {
         Some(id) => {
             let backup = backups::to_restore(&page.value, id)?;
+            let coming = backup.databases.iter().flatten().map(|database| &database.service);
+            say(ctx, backups::what_comes_back(&page.value, coming));
             let of = short_time(backup.moment.as_deref().unwrap_or(&backup.created_at));
             let question =
-                format!("Restart the app with its disks from {of} (UTC)? The ones it has now are kept for 24 hours.");
+                format!("Restart the app with its backup of {of} (UTC)? What it has now is kept for 24 hours.");
             confirm_or_yes(args.yes, &question, "the app stays as it is")?;
             let version = if args.keep_version { RestoreVersion::Now } else { RestoreVersion::Then };
             client
@@ -80,8 +89,10 @@ pub fn restore(ctx: &Ctx, args: &AppsRestoreArgs) -> Result<Exit> {
         }
         None => {
             backups::can_undo(&page.value)?;
-            let question = "Go back to the disks and the version from before the restore? What the app has written \
-                            since then is gone.";
+            let coming = page.value.restore.iter().flat_map(|restore| &restore.databases);
+            say(ctx, backups::what_comes_back(&page.value, coming));
+            let question = "Restart the app with the disks and the version from before the restore? What it has \
+                            written to them since then is gone.";
             confirm_or_yes(args.yes, question, "the app stays as it is")?;
             client.undo_app_restore(&project.id, ctx.reason())?
         }
@@ -94,12 +105,13 @@ pub fn restore(ctx: &Ctx, args: &AppsRestoreArgs) -> Result<Exit> {
         }
     };
     if !ctx.out.is_json() {
-        for (disks, what) in [
-            (&started.value.kept_disks, "not in this backup, and stays as it is"),
-            (&started.value.empty_disks, "in no backup, and begins empty"),
+        for (kind, names, what) in [
+            ("disk", &started.value.kept_disks, "not in this backup, and stays as it is"),
+            ("disk", &started.value.empty_disks, "in no backup, and begins empty"),
+            ("database", &started.value.kept_databases, "not in this backup, and stays as it is"),
         ] {
-            for disk in disks {
-                ctx.out.line(&format!("disk       {}  {what}", display(disk)));
+            for name in names {
+                ctx.out.line(&format!("{kind:<9}  {}  {what}", display(name)));
             }
         }
     }

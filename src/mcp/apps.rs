@@ -124,7 +124,7 @@ pub struct AppsUpdateArgs {
     pub file: FileArgs,
     /// Deploy it once more, also when there is nothing newer (e.g. after a failed install). Default false.
     pub again: Option<bool>,
-    /// Do not back up the app's disks first. Only when that backup fails and the user agrees. Default false.
+    /// Do not back up the app first. Only when that backup fails and the user agrees. Default false.
     pub without_backup: Option<bool>,
     /// Start an app whose disks went with a lost server with empty ones. Only when the user says so. Default false.
     pub empty_disks: Option<bool>,
