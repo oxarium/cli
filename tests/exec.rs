@@ -17,7 +17,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use common::{
-    ENV, Mock, Out, PROJECT, Reply, Sandbox, TOKEN, environments, ok, problem, read_head, respond, websocket,
+    ENV, McpClient, Mock, Out, PROJECT, Reply, Sandbox, TOKEN, environments, ok, problem, read_head, respond,
+    structured, websocket,
 };
 use rustix::fs::OFlags;
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
@@ -541,4 +542,45 @@ fn production_has_no_terminal_for_a_token() {
     out.expect(2);
     let page = "https://console.example.com/w/acme/p/shop/env/production/compute/terminal?service=web";
     assert!(out.stderr.contains(page), "{}", out.stderr);
+}
+
+// ---------------------------------------------------------------- the tool for agents
+
+#[test]
+fn an_agent_runs_a_command_after_its_approval() {
+    let mock = Mock::start(vec![
+        ok(environments()),
+        web(),
+        approval("pending"),
+        ok(environments()),
+        web(),
+        command("running", None, ""),
+        command("ended", Some(4), "1 migration\n"),
+    ]);
+    let mut client = McpClient::start(&mock.sandbox());
+    client.initialize("2025-06-18");
+    let refused = client.call("services_exec", json!({"environment": "production", "service": "web"}));
+    assert_eq!(structured(&refused)["error"]["code"], "validation_failed");
+
+    let mut args = json!({"project": PROJECT, "environment": "production", "service": "web", "timeout_seconds": 90,
+        "command": ["php", "artisan", "migrate"], "env": {"OC_PASS": "s3cret"}, "stdin": "hello"});
+    let held = client.call("services_exec", args.clone());
+    let held = structured(&held);
+    assert_eq!((&held["status"], &held["approval_id"]), (&json!("held_for_approval"), &json!(APPROVAL)));
+    assert!(held["message"].as_str().unwrap().contains("call this tool again"), "{held}");
+
+    args["approval_id"] = json!(APPROVAL);
+    let ended = client.call("services_exec", args);
+    let ended = structured(&ended);
+    assert_eq!((&ended["status"], &ended["exit_code"]), (&json!("ended"), &json!(4)));
+    assert_eq!((&ended["stdout"], &ended["truncated"]), (&json!("1 migration\n"), &json!(false)));
+
+    let requests = mock.requests();
+    assert_eq!(requests[2].body, requests[5].body, "an approval fits the same call only");
+    assert_eq!(requests[5].header("x-approval-id"), Some(APPROVAL));
+    let again = format!("GET /v1/environments/{ENV}/services/{WEB}/commands/{COMMAND}?wait_s=");
+    assert!(requests[6].line.starts_with(&again), "{}", requests[6].line);
+    let (code, transcript) = client.close();
+    assert_eq!(code, 0);
+    assert!(!transcript.contains("s3cret"));
 }

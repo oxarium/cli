@@ -1,6 +1,6 @@
 //! Commands in a running service (contract `exec.md`). A terminal is a WebSocket: see `commands/exec/stream.rs`.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -13,6 +13,8 @@ use crate::error::{ClientCode, Error, Result};
 
 /// How many seconds one call waits for the end of a command (the API allows 25).
 pub const WAIT_S: u64 = 20;
+/// The least time between two questions about the same command.
+const PAUSE: Duration = Duration::from_secs(1);
 /// The API itself gives up on a call after 45 s.
 const CALL_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long a command may run when nobody says otherwise.
@@ -47,6 +49,16 @@ pub fn terminal_path(environment_id: &str, service_id: &str) -> Result<String> {
     runtime_path(environment_id, service_id, "/terminal")
 }
 
+/// The API's refusals of a command or a terminal, with what to do about them.
+pub fn explained(err: Error) -> Error {
+    err.with_hint_for(
+        "forbidden",
+        "The token needs the scope services:exec. No preset has it: choose it by hand when you create a token in the \
+         dashboard.",
+    )
+    .with_hint_for("not_found", "A server older than 0.2.0 cannot do this yet.")
+}
+
 impl Client {
     /// Starts a command and waits a moment for its end: `201`, or `202` held (token on production).
     pub fn start_command(
@@ -64,7 +76,7 @@ impl Client {
             Error::Client { code: code @ (ClientCode::Network | ClientCode::Timeout), message } => {
                 Error::client(code, format!("{message}. If the API got it, the command may have run"))
             }
-            other => other,
+            other => explained(other),
         })
     }
 
@@ -80,5 +92,41 @@ impl Client {
         let path = runtime_path(environment_id, service_id, &format!("/commands/{id}?wait_s={wait_s}"))?;
         let options = RequestOptions { timeout: Some(CALL_TIMEOUT), ..RequestOptions::default() };
         parse(self.send_with(Method::Get, &path, None, &options)?)
+    }
+
+    /// Follows a command until it is over, or until `until`: what it answers with is the newest that is known. The
+    /// console may start again meanwhile, and the command goes on.
+    pub fn follow_command(
+        &self,
+        environment_id: &str,
+        service_id: &str,
+        mut command: Json<ServiceCommand>,
+        until: Instant,
+    ) -> Result<Json<ServiceCommand>> {
+        while !command.value.is_over() {
+            let now = Instant::now();
+            if now >= until {
+                break;
+            }
+            let wait_s = (until - now).as_secs().min(WAIT_S);
+            match self.command(environment_id, service_id, &command.value.id, wait_s) {
+                Ok(later) => command = later,
+                Err(err) if may_pass(&err) => {}
+                Err(err) => return Err(err),
+            }
+            // The API need not wait: not when too many are waiting already.
+            if !command.value.is_over() {
+                std::thread::sleep(PAUSE.saturating_sub(now.elapsed()));
+            }
+        }
+        Ok(command)
+    }
+}
+
+/// Whether the same question may have an answer a moment later.
+fn may_pass(err: &Error) -> bool {
+    match err {
+        Error::Api(api) => matches!(api.status, 429 | 502 | 503 | 504),
+        Error::Client { code, .. } => matches!(code, ClientCode::Network | ClientCode::Timeout),
     }
 }

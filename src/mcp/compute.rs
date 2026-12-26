@@ -291,7 +291,7 @@ fn migration_plan_value(plan: &Json<MigrationPlan>) -> Value {
 // ---------------------------------------------------------------- tools
 
 impl Backend {
-    fn target(&self, project: Option<&str>, environment: &str) -> Result<(ProjectRef, Environment)> {
+    pub(super) fn target(&self, project: Option<&str>, environment: &str) -> Result<(ProjectRef, Environment)> {
         let project = self.project(project)?;
         let env = self.resolver()?.environment(&project, Some(environment))?;
         Ok((project, env))

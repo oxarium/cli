@@ -22,9 +22,9 @@ use tokio_tungstenite::tungstenite::{Bytes, Error as WsError, Message};
 
 use super::printer::Printer;
 use super::terminal::{self, Raw, Size, Window};
-use super::{Asked, explained, verdict};
+use super::{Asked, verdict};
 use crate::api::Client;
-use crate::api::exec::terminal_path;
+use crate::api::exec::{explained, terminal_path};
 use crate::error::{ClientCode, Error, Exit, Result};
 use crate::output::Output;
 use crate::sanitize::display;

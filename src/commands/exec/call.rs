@@ -4,17 +4,15 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 
-use super::{Asked, explained, verdict};
+use super::{Asked, verdict};
 use crate::api::exec::{TIMEOUT_DEFAULT, TIMEOUT_MAX, WAIT_S};
 use crate::api::{Change, Client};
 use crate::commands::{Ctx, approvals};
 use crate::context::approvals_page;
-use crate::error::{ClientCode, Error, Exit, Result};
+use crate::error::{Error, Exit, Result};
 
 /// The API itself calls a command's end unknown a minute after its limit.
 const GRACE: Duration = Duration::from_secs(90);
-/// The least time between two questions.
-const PAUSE: Duration = Duration::from_secs(1);
 /// How long somebody at a terminal waits for the person who approves.
 const APPROVAL_WAIT: Duration = Duration::from_secs(600);
 const APPROVAL_INTERVAL: Duration = Duration::from_secs(3);
@@ -40,9 +38,8 @@ pub fn run(
         "instance_id": asked.instance_id,
         "wait_s": WAIT_S,
     });
-    let mut command = loop {
-        let started = client.start_command(environment, service, &body, ctx.reason(), approval.as_deref());
-        match started.map_err(explained)? {
+    let command = loop {
+        match client.start_command(environment, service, &body, ctx.reason(), approval.as_deref())? {
             Change::Applied(command) => break command,
             Change::Held(held) if !wait || approval.is_some() => {
                 ctx.out.held(&held);
@@ -58,27 +55,14 @@ pub fn run(
             }
         }
     };
-
-    let deadline = Instant::now() + timeout + GRACE;
     if !command.value.is_over() && !ctx.out.is_json() {
         ctx.out.note("It is still running, and Ctrl-C does not stop it. What it prints comes when it has ended.");
     }
-    while !command.value.is_over() {
-        let asked_at = Instant::now();
-        match client.command(environment, service, &command.value.id, WAIT_S) {
-            Ok(later) => command = later,
-            // The console may be starting again, and the command goes on meanwhile.
-            Err(err) if may_pass(&err) && Instant::now() < deadline => {}
-            Err(err) => return Err(err),
-        }
-        // The API need not wait: not when too many are waiting already.
-        if !command.value.is_over() {
-            std::thread::sleep(PAUSE.saturating_sub(asked_at.elapsed()));
-        }
-    }
+    let command = client.follow_command(environment, service, command, Instant::now() + timeout + GRACE)?;
 
     let ended = &command.value;
-    let (exit, error) = verdict(asked, ended.exit_code, ended.problem.as_deref());
+    let problem = if ended.is_over() { ended.problem.as_deref() } else { Some("unknown_end") };
+    let (exit, error) = verdict(asked, ended.exit_code, problem);
     if ctx.out.is_json() {
         ctx.out.json_value(&command.raw);
         return Ok(exit);
@@ -109,12 +93,4 @@ fn approved(ctx: &Ctx, client: &Client, project_id: &str, id: &str) -> Result<Ex
         _ => approvals::report(ctx, &approval.value, exit, APPROVAL_WAIT),
     }
     Ok(exit)
-}
-
-/// Whether the same question may have an answer a moment later.
-fn may_pass(err: &Error) -> bool {
-    match err {
-        Error::Api(api) => matches!(api.status, 429 | 502 | 503 | 504),
-        Error::Client { code, .. } => matches!(code, ClientCode::Network | ClientCode::Timeout),
-    }
 }

@@ -119,16 +119,6 @@ fn only_in_the_console(client: &Client, project_id: &str, environment: &Environm
     ))
 }
 
-/// The API's refusals, with what to do about them here.
-fn explained(err: Error) -> Error {
-    err.with_hint_for(
-        "forbidden",
-        "The token needs the scope services:exec. No preset has it: choose it by hand when you create a token in the \
-         dashboard.",
-    )
-    .with_hint_for("not_found", "A server older than 0.2.0 cannot do this yet.")
-}
-
 /// The exit code for how a command has ended, and what a person has to know besides.
 fn verdict(asked: &Asked, exit_code: Option<i64>, problem: Option<&str>) -> (Exit, Option<Error>) {
     let Some(problem) = problem else {
