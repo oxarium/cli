@@ -11,6 +11,32 @@ pub fn apps(d: &Deployment) -> &[FoundApp] {
     d.choice.as_ref().map_or(&[], |choice| &choice.apps)
 }
 
+/// The one that most people mean: the site, and not what is written about it.
+pub fn likely(apps: &[FoundApp]) -> Option<&FoundApp> {
+    let called = |name: &str| apps.iter().find(|app| app.name == name);
+    let site = called("web").or_else(|| called("app")).or_else(|| called("www"));
+    site.or_else(|| apps.iter().find(|app| app.name != "docs")).or_else(|| apps.first())
+}
+
+/// The names in an answer to "Which of them should run?", or the word that is none of them. Enter alone means the
+/// likely one.
+pub fn picked(apps: &[FoundApp], answer: &str) -> Result<Vec<String>, String> {
+    let words = answer.split([' ', ',', '\t']).filter(|word| !word.is_empty());
+    let mut names: Vec<String> = Vec::new();
+    for word in words {
+        if !apps.iter().any(|app| app.name == word) {
+            return Err(word.to_owned());
+        }
+        if !names.iter().any(|name| name == word) {
+            names.push(word.to_owned());
+        }
+    }
+    if names.is_empty() {
+        names.extend(likely(apps).map(|app| app.name.clone()));
+    }
+    Ok(names)
+}
+
 /// `web (Next.js, apps/web)`
 pub fn text(app: &FoundApp) -> String {
     let made_with = app.framework.as_deref().filter(|_| app.kind != "worker");
@@ -60,6 +86,25 @@ mod tests {
         assert_eq!(app("worker", json!("go")), "web (worker, apps/web)");
         assert_eq!(app("web", Value::Null), "web (web, apps/web)");
         assert!(!app("web", json!("\u{1b}[2J")).contains('\u{1b}'), "it is somebody else's text");
+    }
+
+    #[test]
+    fn an_answer_names_some_of_them() {
+        let apps = |names: &[&str]| -> Vec<FoundApp> {
+            let app = |name: &&str| json!({"name": name, "kind": "web", "root": format!("apps/{name}")});
+            serde_json::from_value(names.iter().map(app).collect()).unwrap()
+        };
+        let of = |names: &[&str], answer: &str| picked(&apps(names), answer);
+        let names = |names: &[&str]| Ok(names.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>());
+        let all = ["admin", "docs", "web"];
+        assert_eq!(of(&all, "docs web"), names(&["docs", "web"]));
+        assert_eq!(of(&all, " web,docs,, web "), names(&["web", "docs"]));
+        assert_eq!(of(&all, "web shop"), Err("shop".to_owned()));
+        // Enter alone.
+        assert_eq!(of(&all, ""), names(&["web"]));
+        assert_eq!(of(&["docs", "admin"], ""), names(&["admin"]));
+        assert_eq!(of(&["docs"], ""), names(&["docs"]));
+        assert_eq!(of(&[], ""), names(&[]));
     }
 
     #[test]
