@@ -1,6 +1,7 @@
 //! What the commands and the MCP tools of the app store share: searching the catalogue, and the words for what a check
 //! found. Everything here that comes from an app or a compose file was written by strangers.
 
+pub mod addons;
 pub mod backups;
 pub mod source;
 
@@ -64,10 +65,15 @@ fn near(apps: &[AppSummary], slug: &str) -> Vec<String> {
     apps.iter().filter(close).take(5).map(|app| display(&app.slug)).collect()
 }
 
-/// What an install would create, a line for each thing.
+/// What an install would create, or adding something to a project, a line for each thing.
 pub fn plan_lines(check: &AppCheck, file: &str) -> Vec<String> {
     let mut lines = Vec::new();
     for service in &check.services {
+        if is_addon(check) {
+            let job = if service.job { " (runs once, before the others)" } else { "" };
+            lines.push(format!("service    {}  {}{job}", display(&service.name), display(&service.image)));
+            continue;
+        }
         let what = match check.web.iter().enumerate().find(|(_, web)| web.service == service.compose_name) {
             Some((0, web)) => format!("the web page, port {}", web.port),
             Some((_, web)) => format!("an address of its own, port {}", web.port),
@@ -76,6 +82,7 @@ pub fn plan_lines(check: &AppCheck, file: &str) -> Vec<String> {
         };
         lines.push(format!("service    {}  {} ({what})", display(&service.compose_name), display(&service.image)));
     }
+    lines.extend(check.gives.iter().map(addons::given_line));
     lines.extend(check.databases.iter().map(|db| format!("database   {}", display(&database_text(db)))));
     for volume in &check.volumes {
         lines.push(format!("disk       {}  {}", display(&volume.name), display(&volume.services.join(", "))));
@@ -90,6 +97,11 @@ pub fn plan_lines(check: &AppCheck, file: &str) -> Vec<String> {
     lines.extend(check.download_bytes.map(|bytes| format!("download   {} at most", format_bytes(bytes))));
     lines.extend(check.notes.iter().map(|note| format!("note       {}", finding_line(note, file))));
     lines
+}
+
+/// Whether it is about something that is added to a project: that has a name there.
+pub fn is_addon(check: &AppCheck) -> bool {
+    !check.name.is_empty()
 }
 
 /// `db  a database on the Postgres that …`.
@@ -131,14 +143,19 @@ pub fn question_lines(questions: &[Question], variables: &[AppVariable], answere
 
 /// `ADMIN_EMAIL: E-mail of the first account (email)`.
 pub fn question_text(question: &Question) -> String {
+    question_with(question, "default")
+}
+
+/// `default`: how the answer is called that it has when nobody gives one.
+fn question_with(question: &Question, default: &str) -> String {
     let mut more = Vec::new();
     match question.kind.as_str() {
         "" | "text" => {}
         "choice" => more.push(format!("one of {}", display(&question.choices.join(", ")))),
         kind => more.push(display(kind)),
     }
-    if let Some(default) = question.default.as_deref().filter(|text| !text.is_empty()) {
-        more.push(format!("default {}", display(default)));
+    if let Some(text) = question.default.as_deref().filter(|text| !text.is_empty()) {
+        more.push(format!("{default} {}", display(text)));
     }
     let more = if more.is_empty() { String::new() } else { format!(" ({})", more.join("; ")) };
     let label = if question.label.is_empty() { &question.name } else { &question.label };
@@ -263,10 +280,18 @@ pub fn refusal_lines(error: &Error, file: &str) -> Vec<String> {
     let findings: Vec<Finding> = serde_json::from_value(findings).unwrap_or_default();
     let mut lines: Vec<String> = findings.iter().map(|finding| finding_line(finding, file)).collect();
     for error in &api.problem.errors {
+        if let Some(name) = error.field.strip_prefix("variables.").map(display) {
+            lines.push(match error.code.as_str() {
+                "taken" => format!("{name}: another variable of the environment has this name"),
+                "unknown" => format!("{name}: it gives no such variable"),
+                _ => format!("{name}: a variable cannot have this name"),
+            });
+        }
         let Some(name) = error.field.strip_prefix("values.").map(display) else { continue };
         lines.push(match error.code.as_str() {
             "required" => format!("{name} needs an answer: --set {name}=…"),
             "unknown" => format!("{name}: the compose file has no such name"),
+            "not_allowed" => format!("{name} is set already, and this does not change it"),
             _ => format!("{name}: the answer has not the form that is asked for"),
         });
     }

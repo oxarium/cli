@@ -1,6 +1,7 @@
 //! Command handlers: resolve the target, call the API client, hand the result
 //! to the output layer. No HTTP or formatting details live here.
 
+mod addons;
 mod agents_md;
 mod alerts;
 mod analytics;
@@ -155,6 +156,7 @@ pub fn run(cli: Cli, out: Output) -> Result<Exit> {
         Command::Db(args) => db::run(&ctx, args),
         Command::Deploy(args) => deploy::run(&ctx, *args),
         Command::Apps(args) => apps::run(&ctx, args),
+        Command::Addons(args) => addons::run(&ctx, args),
         Command::Deployments(cmd) => deployments::run(&ctx, cmd),
         Command::Promote { deployment, to, wait } => deployments::promote(&ctx, &deployment, to.as_deref(), &wait),
         Command::Rollback { to, wait } => deployments::rollback(&ctx, to.as_deref(), &wait),

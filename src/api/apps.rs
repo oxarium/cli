@@ -15,7 +15,7 @@ use crate::brand;
 use crate::error::{Error, Result};
 
 /// The server asks the registries about the images of a file before it answers.
-const LOOKUP_TIMEOUT: Duration = Duration::from_secs(90);
+pub(super) const LOOKUP_TIMEOUT: Duration = Duration::from_secs(90);
 
 /// An app of the catalogue, as the list has it.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -30,6 +30,8 @@ pub struct AppSummary {
     pub memory_mb: Option<u64>,
     /// What Oxarium provides itself, such as `postgres`.
     pub managed: Vec<String>,
+    /// The variables that a project gets when this is added to it. Empty: it cannot be added to one.
+    pub gives: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -103,6 +105,8 @@ pub struct Finding {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct CheckedService {
+    /// Its name in the project.
+    pub name: String,
     pub compose_name: String,
     pub image: String,
     /// It runs once to its end, and others wait for it.
@@ -128,10 +132,25 @@ pub struct AppDatabase {
     pub reason: Option<String>,
 }
 
-/// What an install would create.
+/// A variable that something of the catalogue gives to the project that it was added to.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct GivenVariable {
+    /// Its name in the catalogue.
+    pub name: String,
+    /// Its name in the project.
+    pub key: String,
+    /// Its value, with dots for every password in it.
+    pub text: String,
+}
+
+/// What an install would create, or adding something to a project.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct AppCheck {
+    /// What it would be called in the project that it is added to. Empty: it is an app of its own.
+    pub name: String,
+    pub gives: Vec<GivenVariable>,
     pub services: Vec<CheckedService>,
     pub volumes: Vec<CheckedVolume>,
     pub databases: Vec<AppDatabase>,

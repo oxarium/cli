@@ -275,7 +275,7 @@ pub fn follow(ctx: &Ctx, client: &Client, deployment_id: &str, answer: &Value, w
 }
 
 /// Says what will be there, and asks for what is missing. `Some`: nobody wanted more than to look.
-fn look(
+pub fn look(
     ctx: &Ctx,
     asked: &mut Asked,
     only: bool,
@@ -311,10 +311,13 @@ fn look(
     for line in apps::open_lines(&check, &asked.file) {
         ctx.out.line(&line);
     }
-    Err(Error::invalid(if apps::only_answers_missing(&check) {
-        "the app needs these answers first: --set NAME=VALUE or --env-file FILE, and --web SERVICE:PORT for the web page"
-    } else {
-        "the app cannot be installed like this"
+    Err(Error::invalid(match (apps::only_answers_missing(&check), apps::web_open(&check)) {
+        (true, None) => "it needs these answers first: --set NAME=VALUE or --env-file FILE",
+        (true, Some(_)) => {
+            "it needs these answers first: --set NAME=VALUE or --env-file FILE, and --web SERVICE:PORT for the web page"
+        }
+        (false, _) if apps::is_addon(&check) => "it cannot be added like this",
+        (false, _) => "the app cannot be installed like this",
     }))
 }
 

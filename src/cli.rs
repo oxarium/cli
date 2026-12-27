@@ -128,6 +128,9 @@ pub enum Command {
     /// Apps: search the app store, install one, or a compose file of your own
     #[command(visible_alias = "app")]
     Apps(AppsArgs),
+    /// Add-ons: Redis, MySQL and others of the app store, beside a project's own services
+    #[command(visible_alias = "addon")]
+    Addons(AddonsArgs),
     /// Deployments of an environment
     #[command(subcommand, visible_alias = "deployment")]
     Deployments(DeploymentsCmd),
@@ -455,6 +458,130 @@ pub struct AnswerArgs {
     /// Answers from a .env file ("-" reads stdin); names that the app does not use are left out
     #[arg(long, value_name = "PATH")]
     pub env_file: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct AddonsArgs {
+    #[command(subcommand)]
+    pub cmd: Option<AddonsCmd>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum AddonsCmd {
+    /// What was added to the environment, and what it gives to the project's services [the default]
+    List,
+    /// Add one: its services, its disks and its variables. Nothing of the project restarts
+    Add(Box<AddonsAddArgs>),
+    /// One add-on: its variables, its settings, its disks and how it is
+    #[command(visible_alias = "get")]
+    Show {
+        /// Its name in the project
+        name: String,
+    },
+    /// Change its settings (that restarts it, and nothing else), or whether previews get one
+    Set(AddonsSetArgs),
+    /// Give its variables other names in the project
+    Rename {
+        /// Its name in the project
+        name: String,
+        /// The variable and what it shall be called, such as REDIS_URL=CACHE_URL
+        #[arg(required = true, value_name = "VARIABLE=NAME")]
+        variables: Vec<String>,
+    },
+    /// Take the newest version of the app store, never another main version of a database
+    Update(AddonsUpdateArgs),
+    /// Remove it: its variables go at once, its disks a day later
+    #[command(visible_alias = "rm")]
+    Remove {
+        /// Its name in the project
+        name: String,
+        /// Do not ask for its name once more (required without a terminal)
+        #[arg(long, short)]
+        yes: bool,
+    },
+    /// Bring a removed one back with its data, for a day
+    Recover {
+        /// The name that it had, or its id
+        name: String,
+        #[command(flatten)]
+        wait: WaitArgs,
+    },
+}
+
+/// Whether every new preview gets one like it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum AddonPreviews {
+    /// Empty, and with passwords of its own
+    Own,
+    /// A preview gets none
+    None,
+}
+
+impl AddonPreviews {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Own => "own",
+            Self::None => "none",
+        }
+    }
+}
+
+#[derive(Debug, Args)]
+pub struct AddonsAddArgs {
+    /// What to add, as `apps` lists it, such as redis
+    pub app: String,
+    /// Its name in the project, which is the host where the services find it [default: redis, or redis-2 when that is
+    /// taken]
+    #[arg(long, value_name = "NAME")]
+    pub name: Option<String>,
+    #[command(flatten)]
+    pub answers: AnswerArgs,
+    /// Another name for one of its variables, such as REDIS_URL=CACHE_URL
+    #[arg(long, value_name = "VARIABLE=NAME")]
+    pub var: Vec<String>,
+    /// What a new preview gets [default: own]
+    #[arg(long, value_enum, value_name = "WHICH")]
+    pub previews: Option<AddonPreviews>,
+    /// Only show what it would create, what it gives and what it asks for
+    #[arg(long)]
+    pub check: bool,
+    #[command(flatten)]
+    pub wait: WaitArgs,
+}
+
+#[derive(Debug, Args)]
+#[command(group(ArgGroup::new("change").required(true).multiple(true).args(["values", "env_file", "previews"])))]
+pub struct AddonsSetArgs {
+    /// Its name in the project
+    pub name: String,
+    /// New answers, such as MEMORY=1gb (visible in the shell's history; for secrets use --env-file)
+    #[arg(value_name = "NAME=VALUE")]
+    pub values: Vec<String>,
+    /// New answers from a .env file ("-" reads stdin); names that the app does not use are left out
+    #[arg(long, value_name = "PATH")]
+    pub env_file: Option<PathBuf>,
+    /// What previews get that are made from now on
+    #[arg(long, value_enum, value_name = "WHICH")]
+    pub previews: Option<AddonPreviews>,
+    #[command(flatten)]
+    pub wait: WaitArgs,
+}
+
+#[derive(Debug, Args)]
+pub struct AddonsUpdateArgs {
+    /// Its name in the project
+    pub name: String,
+    /// Deploy it once more, also when there is nothing newer
+    #[arg(long)]
+    pub again: bool,
+    /// Do not back up its disks first: for one whose backup fails
+    #[arg(long)]
+    pub without_backup: bool,
+    /// Start one whose disks went with a lost server with empty ones
+    #[arg(long)]
+    pub empty_disks: bool,
+    #[command(flatten)]
+    pub wait: WaitArgs,
 }
 
 #[derive(Debug, Args)]
@@ -2305,6 +2432,35 @@ mod tests {
         assert_eq!(kind(&["deploy", "--compose", ".", "--build", "local"]), ErrorKind::ArgumentConflict);
         assert_eq!(kind(&["deploy", "--own-database", "db"]), ErrorKind::MissingRequiredArgument);
         assert!(parse(&["deploy", "--compose", ".", "--set", "A=b", "--own-database", "db", "--no-wait"]).is_ok());
+    }
+
+    #[test]
+    fn addon_commands() {
+        let addons = |args: &[&str]| match parse(args).unwrap().command {
+            Command::Addons(args) => args.cmd,
+            other => panic!("{other:?}"),
+        };
+        assert!(addons(&["addons"]).is_none() && matches!(addons(&["addon", "list"]), Some(AddonsCmd::List)));
+        let args = ["addons", "add", "redis", "--name", "cache", "--set", "MEMORY=1gb", "--var", "REDIS_URL=CACHE_URL"];
+        let Some(AddonsCmd::Add(add)) = addons(&[&args[..], &["--previews", "none", "--no-wait"]].concat()) else {
+            panic!("no add")
+        };
+        assert_eq!((add.app.as_str(), add.name.as_deref(), add.answers.set.len()), ("redis", Some("cache"), 1));
+        assert_eq!((add.var.len(), add.previews.map(AddonPreviews::as_str)), (1, Some("none")));
+        assert!(!add.check && add.wait.no_wait);
+        let Some(AddonsCmd::Set(set)) = addons(&["addons", "set", "redis", "MEMORY=1gb", "A=b"]) else {
+            panic!("no set")
+        };
+        assert_eq!((set.name.as_str(), set.values.len()), ("redis", 2));
+        assert!(matches!(addons(&["addons", "get", "redis"]), Some(AddonsCmd::Show { .. })));
+        assert!(matches!(addons(&["addons", "rm", "redis", "-y"]), Some(AddonsCmd::Remove { yes: true, .. })));
+        assert!(matches!(addons(&["addons", "recover", "redis"]), Some(AddonsCmd::Recover { .. })));
+
+        let kind = |args: &[&str]| parse(args).unwrap_err().kind();
+        assert_eq!(kind(&["addons", "add"]), ErrorKind::MissingRequiredArgument);
+        assert_eq!(kind(&["addons", "add", "redis", "--previews", "all"]), ErrorKind::InvalidValue);
+        assert_eq!(kind(&["addons", "set", "redis"]), ErrorKind::MissingRequiredArgument);
+        assert_eq!(kind(&["addons", "rename", "redis"]), ErrorKind::MissingRequiredArgument);
     }
 
     #[test]
