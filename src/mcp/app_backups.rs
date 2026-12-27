@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use super::apps::pick;
 use super::tools::{Backend, held};
 use crate::api::Change;
-use crate::api::app_backups::RestoreVersion;
+use crate::api::app_backups::{Of, RestoreVersion};
 use crate::apps::backups;
 use crate::error::{Error, Result};
 
@@ -69,8 +69,8 @@ pub struct AppsRestoreArgs {
 
 impl Backend {
     pub fn apps_backups(&self, args: &AppsBackupsArgs) -> Result<Value> {
-        let project = self.project(args.project.as_deref())?;
-        let page = self.client()?.app_backups(&project.id)?;
+        let of = Of::App { project_id: self.project(args.project.as_deref())?.id };
+        let page = self.client()?.app_backups(&of)?;
         let limit = args.limit.unwrap_or(LIST_DEFAULT).clamp(1, LIST_MAX);
         let raws = page.raw.get("data").and_then(Value::as_array).into_iter().flatten();
         let data: Vec<Value> = raws.take(limit as usize).map(|backup| pick(backup, &BACKUP)).collect();
@@ -78,16 +78,16 @@ impl Backend {
         if let Some(object) = value.as_object_mut() {
             object.insert("total".to_owned(), json!(page.value.data.len()));
             object.insert("data".to_owned(), json!(data));
-            object.insert("notes".to_owned(), json!(backups::notes(&page.value)));
+            object.insert("notes".to_owned(), json!(backups::notes(&of, &page.value)));
         }
         Ok(value)
     }
 
     pub fn apps_backup(&self, args: &AppsBackupArgs) -> Result<Value> {
-        let project = self.project(args.project.as_deref())?;
+        let of = Of::App { project_id: self.project(args.project.as_deref())?.id };
         let client = self.client()?;
-        backups::can_back_up(&client.app_backups(&project.id)?.value)?;
-        Ok(match client.back_up_app(&project.id, args.reason.as_deref())? {
+        backups::can_back_up(&of, &client.app_backups(&of)?.value)?;
+        Ok(match client.back_up_app(&of, args.reason.as_deref())? {
             Change::Applied(backup) => json!({
                 "status": "asked_for",
                 "message": "Its server makes it as soon as it has the time. apps_backups shows how far it is.",
@@ -103,22 +103,20 @@ impl Backend {
         if undo == id.is_some() || (undo && args.keep_version.is_some()) {
             return Err(Error::invalid("pass either backup (with keep_version if wanted) or undo"));
         }
-        let project = self.project(args.project.as_deref())?;
+        let of = Of::App { project_id: self.project(args.project.as_deref())?.id };
         let client = self.client()?;
-        let page = client.app_backups(&project.id)?;
+        let page = client.app_backups(&of)?;
         let reason = args.reason.as_deref();
         let started = match id {
             Some(id) => {
-                let backup = backups::to_restore(&page.value, id)?;
+                let backup = backups::to_restore(&of, &page.value, id)?;
                 let version =
                     if args.keep_version.unwrap_or(false) { RestoreVersion::Now } else { RestoreVersion::Then };
-                client
-                    .restore_app(&project.id, &backup.id, version, reason)
-                    .map_err(|e| backups::restore_error(e, version))?
+                client.restore_app(&of, &backup.id, version, reason).map_err(|e| backups::restore_error(e, version))?
             }
             None => {
                 backups::can_undo(&page.value)?;
-                client.undo_app_restore(&project.id, reason)?
+                client.undo_app_restore(&of, reason)?
             }
         };
         let started = match started {

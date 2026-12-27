@@ -12,6 +12,7 @@ const OLDER: &str = "0193b5e0-7c1a-7d2e-9f00-000000000019";
 const APPROVAL: &str = "0193b5e0-7c1a-7d2e-9f00-00000000000d";
 const ADDON: &str = "0193b5e0-7c1a-7d2e-9f00-0000000000c1";
 const GONE: &str = "0193b5e0-7c1a-7d2e-9f00-0000000000c2";
+const BACKUP: &str = "0193b5e0-7c1a-7d2e-9f00-0000000000b1";
 const HERE: [&str; 4] = ["--project", PROJECT, "--env", "production"];
 
 fn merged(mut one: Value, more: Value) -> Value {
@@ -369,6 +370,72 @@ fn an_update_takes_what_is_newer() {
     let posts: Vec<Value> =
         sent(&mock).into_iter().filter(|(line, _)| line == "POST /v1/addons/A/update").map(|(_, body)| body).collect();
     assert_eq!(posts, [json!({}), json!({"without_backup": true, "empty_disks": true})]);
+}
+
+#[test]
+fn its_backups_are_those_of_an_app() {
+    let backup = json!({
+        "id": BACKUP, "why": "night", "state": "done", "deployment_id": null, "created_at": "2026-12-26T03:10:00Z",
+        "started_at": null, "finished_at": null, "moment": "2026-12-26T03:10:04Z", "whole": true,
+        "stood_still_ms": 210, "disks": [], "files": 12, "bytes": 4096, "new_bytes": 4096, "progress": null,
+        "delete_after": null, "problem": null, "problem_detail": null, "databases": []});
+    let page = |more: Value| {
+        ok(merged(
+            json!({"data": [backup.clone()], "reason": null, "next_at": "2026-12-27T03:10:00Z", "key_saved": true,
+                   "bytes_stored": 4096, "on_this_server": true, "databases": [],
+                   "check": {"on": true, "last_at": null, "ok": null, "bytes": null}, "stop_app": false, "disks": [],
+                   "restore": null, "undo_until": null}),
+            more,
+        ))
+    };
+    let there = || list(json!([addon(json!({}))]));
+    let started = json!({"deployment_id": DEPLOYMENT, "restore": {}, "kept_disks": [], "empty_disks": []});
+    let lost = json!({"type": "about:blank", "title": "Conflict", "status": 409, "code": "disks_lost"});
+    let mut replies = vec![];
+    for reply in [
+        vec![page(json!({"undo_until": "2026-12-27T10:00:00Z"}))],
+        vec![page(json!({})), created(backup.clone())],
+        vec![page(json!({})), created(started), deployment("releasing")],
+        vec![page(json!({"reason": "no_storage"}))],
+        vec![problem(404, "not_found")],
+        vec![(409, vec![], lost.to_string())],
+    ] {
+        replies.extend([ok(environments()), there()]);
+        replies.extend(reply);
+    }
+    let mock = Mock::start(replies);
+    let sb = mock.sandbox();
+    let out = run(&sb, &["addons", "backups", "redis"]);
+    out.expect(0);
+    assert!(out.stdout.contains(BACKUP), "{}", out.stdout);
+    for want in ["on the add-on's own server", "`oxa addons restore redis --undo` goes back to it"] {
+        assert!(out.stderr.contains(want), "{want}: {}", out.stderr);
+    }
+    let out = run(&sb, &["addons", "backup", "redis"]);
+    out.expect(0);
+    assert!(out.stderr.contains("the add-on goes on. `oxa addons backups redis` shows it."), "{}", out.stderr);
+    let out = run(&sb, &["addons", "restore", "redis", BACKUP, "--yes"]);
+    out.expect(0);
+    assert!(out.stdout.contains("deployment #2 created"), "{}", out.stdout);
+    let out = run(&sb, &["addons", "backup", "redis"]);
+    out.expect(5);
+    // One of a preview has none.
+    let out = run(&sb, &["addons", "backups", "redis"]);
+    out.expect(4);
+    assert!(out.stderr.contains("What a preview has is not backed up"), "{}", out.stderr);
+    let out = run(&sb, &["addons", "update", "redis", "--again"]);
+    out.expect(5);
+    assert!(out.stderr.contains("`oxa addons update redis --empty-disks` starts it with empty ones"), "{}", out.stderr);
+    let sent = sent(&mock);
+    let changes: Vec<&(String, Value)> = sent.iter().filter(|(line, _)| !line.starts_with("GET")).collect();
+    assert_eq!(
+        changes,
+        [
+            &("POST /v1/addons/A/backups".to_owned(), Value::Null),
+            &("POST /v1/addons/A/restore".to_owned(), json!({"backup_id": BACKUP, "version": "then"})),
+            &("POST /v1/addons/A/update".to_owned(), json!({})),
+        ]
+    );
 }
 
 #[test]

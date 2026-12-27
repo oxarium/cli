@@ -6,6 +6,7 @@ use std::path::Path;
 use serde_json::Value;
 
 use super::{Ctx, app_backups, deploy};
+use crate::api::app_backups::Of;
 use crate::api::apps::{App, AppCheck, AppSource, AppSummary, ProjectApp, UpdateDisks};
 use crate::api::{Client, Json};
 use crate::apps::source::{Asked, pairs};
@@ -32,9 +33,11 @@ pub fn run(ctx: &Ctx, args: AppsArgs) -> Result<Exit> {
         AppsCmd::Show { app: None } => installed(ctx),
         AppsCmd::Install(args) => install(ctx, &args),
         AppsCmd::Update(args) => update(ctx, &args),
-        AppsCmd::Backups => app_backups::list(ctx),
-        AppsCmd::Backup => app_backups::back_up(ctx),
-        AppsCmd::Restore(args) => app_backups::restore(ctx, &args),
+        AppsCmd::Backups => app_backups::of_the_app(ctx, app_backups::list),
+        AppsCmd::Backup => app_backups::of_the_app(ctx, app_backups::back_up),
+        AppsCmd::Restore(args) => {
+            app_backups::of_the_app(ctx, |ctx, client, of| app_backups::restore(ctx, client, of, &args))
+        }
     }
 }
 
@@ -265,9 +268,10 @@ fn update(ctx: &Ctx, args: &AppsUpdateArgs) -> Result<Exit> {
         }
     }
     let disks = UpdateDisks { without_backup: args.without_backup, empty: args.empty_disks };
-    let updated = asked
-        .send(|source| client.update_app(&project.id, source, disks, ctx.reason()))
-        .map_err(|e| backups::update_error(apps::explained(e, &asked.file)))?;
+    let updated = asked.send(|source| client.update_app(&project.id, source, disks, ctx.reason())).map_err(|e| {
+        let of = Of::App { project_id: project.id.clone() };
+        backups::update_error(&of, apps::explained(e, &asked.file))
+    })?;
     unused_note(ctx, &asked);
     follow(ctx, client, &updated.value.deployment_id, &updated.raw, &args.wait)
 }

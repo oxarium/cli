@@ -423,7 +423,7 @@ pub struct AppsUpdateArgs {
 
 #[derive(Debug, Args)]
 pub struct AppsRestoreArgs {
-    /// Id of the backup, as `apps backups` shows it
+    /// Id of the backup, as `backups` lists it
     #[arg(required_unless_present = "undo", conflicts_with = "undo")]
     pub backup: Option<String>,
     /// Keep the version of the app that runs now
@@ -490,6 +490,23 @@ pub enum AddonsCmd {
         /// The variable and what it shall be called, such as REDIS_URL=CACHE_URL
         #[arg(required = true, value_name = "VARIABLE=NAME")]
         variables: Vec<String>,
+    },
+    /// Its backups: each night, before every update, and by hand
+    Backups {
+        /// Its name in the project
+        name: String,
+    },
+    /// Back it up now
+    Backup {
+        /// Its name in the project
+        name: String,
+    },
+    /// Bring a backup of it back, with the version that ran at that time
+    Restore {
+        /// Its name in the project
+        name: String,
+        #[command(flatten)]
+        args: AppsRestoreArgs,
     },
     /// Take the newest version of the app store, never another main version of a database
     Update(AddonsUpdateArgs),
@@ -2458,12 +2475,21 @@ mod tests {
         assert!(matches!(addons(&["addons", "get", "redis"]), Some(AddonsCmd::Show { .. })));
         assert!(matches!(addons(&["addons", "rm", "redis", "-y"]), Some(AddonsCmd::Remove { yes: true, .. })));
         assert!(matches!(addons(&["addons", "recover", "redis"]), Some(AddonsCmd::Recover { .. })));
+        assert!(matches!(addons(&["addons", "backups", "redis"]), Some(AddonsCmd::Backups { .. })));
+        let Some(AddonsCmd::Restore { name, args }) = addons(&["addons", "restore", "redis", "b1", "--yes"]) else {
+            panic!("no restore")
+        };
+        assert_eq!((name.as_str(), args.backup.as_deref(), args.yes), ("redis", Some("b1"), true));
+        let undo = addons(&["addons", "restore", "redis", "--undo"]);
+        assert!(matches!(undo, Some(AddonsCmd::Restore { args, .. }) if args.undo && args.backup.is_none()));
 
         let kind = |args: &[&str]| parse(args).unwrap_err().kind();
         assert_eq!(kind(&["addons", "add"]), ErrorKind::MissingRequiredArgument);
         assert_eq!(kind(&["addons", "add", "redis", "--previews", "all"]), ErrorKind::InvalidValue);
         assert_eq!(kind(&["addons", "set", "redis"]), ErrorKind::MissingRequiredArgument);
         assert_eq!(kind(&["addons", "rename", "redis"]), ErrorKind::MissingRequiredArgument);
+        assert_eq!(kind(&["addons", "restore", "redis"]), ErrorKind::MissingRequiredArgument);
+        assert_eq!(kind(&["addons", "restore", "redis", "b1", "--undo"]), ErrorKind::ArgumentConflict);
     }
 
     #[test]

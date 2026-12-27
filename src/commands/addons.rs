@@ -2,12 +2,13 @@
 
 use super::apps::{follow, look, unused_note};
 use super::deploy::{label, target};
-use super::{Ctx, Session};
+use super::{Ctx, Session, app_backups};
 use crate::api::addons::{Addon, AddonWish};
+use crate::api::app_backups::Of;
 use crate::api::apps::UpdateDisks;
 use crate::api::{Change, Client, Json};
 use crate::apps::source::{Asked, pairs};
-use crate::apps::{self, addons};
+use crate::apps::{self, addons, backups};
 use crate::brand::BIN_NAME;
 use crate::cli::{AddonsAddArgs, AddonsArgs, AddonsCmd, AddonsSetArgs, AddonsUpdateArgs, WaitArgs};
 use crate::deploy::is_service_name;
@@ -22,6 +23,11 @@ pub fn run(ctx: &Ctx, args: AddonsArgs) -> Result<Exit> {
         AddonsCmd::Show { name } => show(ctx, &name),
         AddonsCmd::Set(args) => set(ctx, &args),
         AddonsCmd::Rename { name, variables } => rename(ctx, &name, &variables),
+        AddonsCmd::Backups { name } => with_backups(ctx, &name, app_backups::list),
+        AddonsCmd::Backup { name } => with_backups(ctx, &name, app_backups::back_up),
+        AddonsCmd::Restore { name, args } => {
+            with_backups(ctx, &name, |ctx, client, of| app_backups::restore(ctx, client, of, &args))
+        }
         AddonsCmd::Update(args) => update(ctx, &args),
         AddonsCmd::Remove { name, yes } => remove(ctx, &name, yes),
         AddonsCmd::Recover { name, wait } => recover(ctx, &name, &wait),
@@ -33,6 +39,17 @@ fn one(ctx: &Ctx, session: &Session, name: &str, removed: bool) -> Result<(Json<
     let (project, env) = target(ctx, session)?;
     let addon = addons::find(session.client.addons(&env.id)?, name, removed)?;
     Ok((addon, display(&label(&project, &env))))
+}
+
+fn backed_up(addon: &Addon) -> Of {
+    Of::Addon { id: addon.id.clone(), name: addon.name.clone() }
+}
+
+/// Does with its backups what `apps` does with those of an app.
+fn with_backups(ctx: &Ctx, name: &str, run: impl FnOnce(&Ctx, &Client, &Of) -> Result<Exit>) -> Result<Exit> {
+    let session = ctx.session()?;
+    let (addon, _) = one(ctx, &session, name, false)?;
+    run(ctx, &session.client, &backed_up(&addon.value))
 }
 
 fn list(ctx: &Ctx) -> Result<Exit> {
@@ -192,7 +209,10 @@ fn update(ctx: &Ctx, args: &AddonsUpdateArgs) -> Result<Exit> {
         return Ok(Exit::Ok);
     }
     let disks = UpdateDisks { without_backup: args.without_backup, empty: args.empty_disks };
-    let updated = session.client.update_addon(&addon.value.id, disks, ctx.reason())?;
+    let updated = session
+        .client
+        .update_addon(&addon.value.id, disks, ctx.reason())
+        .map_err(|e| backups::update_error(&backed_up(&addon.value), e))?;
     follow(ctx, &session.client, &updated.value.deployment_id, &updated.raw, &args.wait)
 }
 
@@ -228,7 +248,10 @@ fn remove(ctx: &Ctx, name: &str, yes: bool) -> Result<Exit> {
 fn recover(ctx: &Ctx, name: &str, wait: &WaitArgs) -> Result<Exit> {
     let session = ctx.session()?;
     let (addon, place) = one(ctx, &session, name, true)?;
-    let back = session.client.recover_addon(&addon.value.id, ctx.reason())?;
+    let back = session.client.recover_addon(&addon.value.id, ctx.reason()).map_err(|e| {
+        let new = format!("`{BIN_NAME} addons add {}` adds a new one.", display(&addon.value.slug));
+        e.with_hint_for("disks_lost", format!("Its disks went with their server. {new}"))
+    })?;
     let Some(back) = applied(ctx, back) else { return Ok(Exit::HeldForApproval) };
     if !ctx.out.is_json() {
         let (was, is) = (display(&addon.value.name), display(&back.value.name));

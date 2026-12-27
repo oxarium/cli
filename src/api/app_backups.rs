@@ -1,14 +1,43 @@
 //! The backups of an app's disks and of its database in the shared Postgres (`contract/app-backups.md`): one each night,
 //! one before each update, and one whenever somebody asks. A restore fills new ones while the app goes on, and restarts
-//! it with them.
+//! it with them. An add-on has the same.
 
 use serde::Deserialize;
 use serde_json::json;
 
+use super::addons::addon_path;
 use super::apps::{not_an_app, project_path};
 use super::url::id_segment;
 use super::{Change, Client, Json, Method, RequestOptions};
-use crate::error::Result;
+use crate::error::{Error, Result};
+
+/// Whose backups they are.
+#[derive(Clone, Debug)]
+pub enum Of {
+    /// The app that a project was installed from.
+    App { project_id: String },
+    /// `name`: its name in the project.
+    Addon { id: String, name: String },
+}
+
+impl Of {
+    fn path(&self, rest: &str) -> Result<String> {
+        match self {
+            Self::App { project_id } => project_path(project_id, rest),
+            Self::Addon { id, .. } => addon_path(id, rest),
+        }
+    }
+
+    /// Why there are none at all.
+    fn none(&self, error: Error) -> Error {
+        match self {
+            Self::App { .. } => not_an_app(error),
+            Self::Addon { .. } => {
+                error.with_hint_for("not_found", "What a preview has is not backed up: it ends with the preview.")
+            }
+        }
+    }
+}
 
 /// How far a backup or a restore is.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -137,29 +166,29 @@ fn reason_only(reason: Option<&str>) -> RequestOptions<'_> {
 }
 
 impl Client {
-    pub fn app_backups(&self, project_id: &str) -> Result<Json<AppBackups>> {
-        self.get(&project_path(project_id, "/backups")?).map_err(not_an_app)
+    pub fn app_backups(&self, of: &Of) -> Result<Json<AppBackups>> {
+        self.get(&of.path("/backups")?).map_err(|e| of.none(e))
     }
 
-    /// Made as soon as the app's server has the time. One that waits already is the one.
-    pub fn back_up_app(&self, project_id: &str, reason: Option<&str>) -> Result<Change<Json<AppBackup>>> {
-        self.change_json(Method::Post, &project_path(project_id, "/backups")?, None, &reason_only(reason))
+    /// Made as soon as its server has the time. One that waits already is the one.
+    pub fn back_up_app(&self, of: &Of, reason: Option<&str>) -> Result<Change<Json<AppBackup>>> {
+        self.change_json(Method::Post, &of.path("/backups")?, None, &reason_only(reason))
     }
 
     /// Puts the disks of a backup in the place of the app's disks.
     pub fn restore_app(
         &self,
-        project_id: &str,
+        of: &Of,
         backup_id: &str,
         version: RestoreVersion,
         reason: Option<&str>,
     ) -> Result<Change<Json<AppRestoreStarted>>> {
         let body = json!({ "backup_id": id_segment("backup", backup_id)?, "version": version.as_str() });
-        self.change_json(Method::Post, &project_path(project_id, "/restore")?, Some(&body), &reason_only(reason))
+        self.change_json(Method::Post, &of.path("/restore")?, Some(&body), &reason_only(reason))
     }
 
     /// Back to the data and the version from before the last restore.
-    pub fn undo_app_restore(&self, project_id: &str, reason: Option<&str>) -> Result<Change<Json<AppRestoreStarted>>> {
-        self.change_json(Method::Delete, &project_path(project_id, "/restore")?, None, &reason_only(reason))
+    pub fn undo_app_restore(&self, of: &Of, reason: Option<&str>) -> Result<Change<Json<AppRestoreStarted>>> {
+        self.change_json(Method::Delete, &of.path("/restore")?, None, &reason_only(reason))
     }
 }

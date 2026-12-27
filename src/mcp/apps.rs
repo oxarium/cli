@@ -12,6 +12,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::tools::Backend;
+use crate::api::app_backups::Of;
 use crate::api::apps::{AppCheck, ProjectApp, UpdateDisks};
 use crate::api::{Client, Json};
 use crate::apps::source::Asked;
@@ -340,7 +341,7 @@ impl Backend {
         }
         let updated = asked
             .send(|source| client.update_app(&project.id, source, disks, args.reason.as_deref()))
-            .map_err(backups::update_error)?;
+            .map_err(|e| backups::update_error(&Of::App { project_id: project.id.clone() }, e))?;
         let deployment = client.deployment(&updated.value.deployment_id)?;
         let mut value = self.settle(client, deployment, args.wait_seconds)?;
         if let Some(object) = value.as_object_mut() {
