@@ -67,7 +67,7 @@ pub fn plan(project_dir: &Path, services: &[Service]) -> Result<Vec<Build>> {
             (None, None) => detect::detect(&context).ok_or_else(|| {
                 fail(format!(
                     "nothing to build was detected in {} (no Dockerfile, package.json, go.mod, Cargo.toml, \
-                     pyproject.toml, requirements.txt or index.html)",
+                     pyproject.toml, requirements.txt, PHP or index.html)",
                     context.display()
                 ))
             })?,
@@ -544,6 +544,9 @@ mod tests {
         write("next/package.json", r#"{"dependencies": {"next": "16"}}"#);
         write("pnpm/package.json", r#"{"dependencies": {"next": "16"}}"#);
         write("go/go.mod", "module x");
+        write("shop/public/index.php", "<?php");
+        write("shop/package.json", r#"{"devDependencies": {"vite": "8"}}"#);
+        write("shop/package-lock.json", "{}");
         write("empty/README.md", "");
         dir
     }
@@ -593,6 +596,7 @@ mod tests {
             (service("web", "missing"), "is not a directory"),
             (service("web", "empty"), "nothing to build was detected"),
             (service("web", "go"), "no builder template for `go`"),
+            (service("web", "shop"), "no builder template for `php`"),
             (service("web", "pnpm"), "needs package-lock.json"),
             (Service { dockerfile: Some("Dockerfile.prod".into()), ..service("web", "web") }, "does not exist"),
             (Service { builder: Some("node".into()), ..service("web", "site") }, "start command is required"),

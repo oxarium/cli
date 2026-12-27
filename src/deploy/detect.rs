@@ -8,6 +8,7 @@ use serde_json::Value;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Builder {
     Dockerfile,
+    Php,
     Nextjs,
     Vite,
     Bun,
@@ -22,6 +23,7 @@ impl Builder {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Dockerfile => "dockerfile",
+            Self::Php => "php",
             Self::Nextjs => "nextjs",
             Self::Vite => "vite",
             Self::Bun => "bun",
@@ -37,6 +39,7 @@ impl Builder {
     pub fn parse(name: &str) -> Option<Self> {
         [
             Self::Dockerfile,
+            Self::Php,
             Self::Nextjs,
             Self::Vite,
             Self::Bun,
@@ -75,11 +78,28 @@ pub fn package(dir: &Path) -> Option<Package> {
     Some(Package { depends_on_next: depends("next"), depends_on_vite: depends("vite"), start })
 }
 
+/// Where a PHP project has the `index.php` that answers its visitors.
+const SERVED: [&str; 6] = [
+    "public/index.php",
+    "web/index.php",
+    "webroot/index.php",
+    "public_html/index.php",
+    "htdocs/index.php",
+    "index.php",
+];
+
 /// The builder for `dir`, by the contract's table. `None`: `detection_failed`.
 pub fn detect(dir: &Path) -> Option<Builder> {
     let has = |name: &str| dir.join(name).is_file();
     if has("Dockerfile") {
         return Some(Builder::Dockerfile);
+    }
+    // These two before package.json: such projects build their styles with it.
+    if SERVED.iter().any(|name| has(name)) {
+        return Some(Builder::Php);
+    }
+    if has("manage.py") {
+        return Some(Builder::Python);
     }
     if let Some(package) = package(dir) {
         if package.depends_on_next {
@@ -99,13 +119,25 @@ pub fn detect(dir: &Path) -> Option<Builder> {
     if has("Cargo.toml") {
         return Some(Builder::Rust);
     }
-    if has("pyproject.toml") || has("requirements.txt") {
+    if ["requirements.txt", "pyproject.toml", "Pipfile", "setup.py", "uv.lock"].iter().any(|name| has(name)) {
         return Some(Builder::Python);
+    }
+    if has("composer.json") || has_php(dir) {
+        return Some(Builder::Php);
     }
     if has("index.html") {
         return Some(Builder::Static);
     }
     None
+}
+
+/// Whether there is a file that PHP answers: served as it is, anybody could read its source.
+fn has_php(dir: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else { return false };
+    entries
+        .flatten()
+        .map(|entry| entry.path())
+        .any(|path| path.extension().is_some_and(|e| e == "php") && path.is_file())
 }
 
 #[cfg(test)]
@@ -115,7 +147,9 @@ mod tests {
     fn dir(files: &[(&str, &str)]) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         for (name, content) in files {
-            std::fs::write(dir.path().join(name), content).unwrap();
+            let path = dir.path().join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, content).unwrap();
         }
         dir
     }
@@ -137,6 +171,12 @@ mod tests {
             (vec![("Cargo.toml", "[package]"), ("requirements.txt", "")], Some(Builder::Rust)),
             (vec![("pyproject.toml", ""), ("index.html", "")], Some(Builder::Python)),
             (vec![("requirements.txt", "")], Some(Builder::Python)),
+            (vec![("uv.lock", ""), ("index.html", "")], Some(Builder::Python)),
+            (vec![("public/index.php", ""), ("package.json", vite), ("package-lock.json", "{}")], Some(Builder::Php)),
+            (vec![("index.php", ""), ("Dockerfile", "FROM scratch")], Some(Builder::Dockerfile)),
+            (vec![("manage.py", ""), ("package.json", vite)], Some(Builder::Python)),
+            (vec![("composer.json", "{}")], Some(Builder::Php)),
+            (vec![("send.php", ""), ("index.html", "")], Some(Builder::Php)),
             (vec![("index.html", "<html>")], Some(Builder::Static)),
             (vec![("README.md", "")], None),
             (vec![("package.json", "not json"), ("index.html", "")], Some(Builder::Static)),
@@ -157,7 +197,7 @@ mod tests {
 
     #[test]
     fn builder_names_round_trip() {
-        for name in ["dockerfile", "nextjs", "vite", "static", "node", "bun", "go", "rust", "python"] {
+        for name in ["dockerfile", "php", "nextjs", "vite", "static", "node", "bun", "go", "rust", "python"] {
             assert_eq!(Builder::parse(name).map(Builder::as_str), Some(name));
         }
         assert_eq!(Builder::parse("auto"), None);

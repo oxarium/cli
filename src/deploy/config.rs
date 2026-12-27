@@ -23,7 +23,7 @@ pub const MAX_SERVICES: usize = 10;
 /// Managed variables are never visible to a build.
 const MANAGED_VARIABLES: [&str; 2] = ["DATABASE_URL", "DATABASE_MIGRATION_URL"];
 
-const SERVICE_KEYS: [&str; 18] = [
+const SERVICE_KEYS: [&str; 19] = [
     "kind",
     "root",
     "builder",
@@ -34,6 +34,7 @@ const SERVICE_KEYS: [&str; 18] = [
     "port",
     "build_env",
     "health",
+    "disks",
     "public",
     // Serve this service under a path of another one's hostnames: checked by the control plane.
     "mount",
@@ -47,7 +48,8 @@ const SERVICE_KEYS: [&str; 18] = [
 const HEALTH_KEYS: [&str; 4] = ["path", "interval_s", "timeout_s", "start_timeout_s"];
 const DATABASE_KEYS: [&str; 2] = ["migrations", "seed"];
 const RELEASE_KEYS: [&str; 2] = ["command", "service"];
-const BUILDERS: [&str; 10] = ["auto", "dockerfile", "nextjs", "vite", "static", "node", "bun", "go", "rust", "python"];
+const BUILDERS: [&str; 11] =
+    ["auto", "dockerfile", "php", "nextjs", "vite", "static", "node", "bun", "go", "rust", "python"];
 const KINDS: [&str; 4] = ["web", "api", "worker", "cron"];
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -269,6 +271,7 @@ output = "dist"
 port = 8080
 build_env = ["NEXT_PUBLIC_API_URL"]
 health = { path = "/healthz", interval_s = 10, timeout_s = 2, start_timeout_s = 60 }
+disks = { data = "/data" }
 
 [services.api]
 kind = "api"
@@ -324,6 +327,15 @@ service = "api"
     }
 
     #[test]
+    fn every_builder_of_the_contract_is_taken() {
+        for builder in BUILDERS {
+            let config = parse(&format!("[services.web]\nbuilder = \"{builder}\"\n")).unwrap();
+            assert_eq!(config.services()[0].builder.as_deref(), Some(builder).filter(|name| *name != "auto"));
+            assert_eq!(crate::deploy::detect::Builder::parse(builder).is_some(), builder != "auto", "{builder}");
+        }
+    }
+
+    #[test]
     fn unknown_keys_are_warnings() {
         let config = parse(
             "name = \"x\"\n[services.web]\nprot = 8080\nhealth = { pth = \"/\" }\n[database]\nmigration = \"m\"\n\
@@ -343,7 +355,7 @@ service = "api"
             ("[services.Web]\nkind = \"web\"\n", "invalid service name"),
             ("[services.api]\n", "kind must be one of"),
             ("[services.api]\nkind = \"job\"\n", "kind must be one of"),
-            ("[services.web]\nbuilder = \"php\"\n", "builder must be one of"),
+            ("[services.web]\nbuilder = \"cobol\"\n", "builder must be one of"),
             ("[services.web]\nroot = \"../other\"\n", "inside the repository"),
             ("[services.web]\nroot = \"/srv/app\"\n", "inside the repository"),
             ("[services.web]\ndockerfile = \"../../Dockerfile\"\n", "inside the repository"),
