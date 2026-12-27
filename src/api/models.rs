@@ -861,6 +861,24 @@ pub struct NeededVariable {
     pub key: String,
 }
 
+/// Several apps where a build looked for the one of a service (0.3.0).
+#[derive(Clone, Debug, Deserialize)]
+pub struct DeploymentChoice {
+    #[serde(default)]
+    pub apps: Vec<FoundApp>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct FoundApp {
+    pub name: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub root: String,
+    #[serde(default)]
+    pub framework: Option<String>,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct Deployment {
     pub id: String,
@@ -875,6 +893,8 @@ pub struct Deployment {
     /// `None`: nothing, not known yet, or a server older than 0.2.0.
     #[serde(default)]
     pub needs: Option<DeploymentNeeds>,
+    #[serde(default)]
+    pub choice: Option<DeploymentChoice>,
     #[serde(default)]
     pub project_id: String,
     #[serde(default)]

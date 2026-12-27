@@ -712,6 +712,78 @@ fn mcp_deploys_the_linked_repository_and_says_what_it_is() {
     assert_eq!(mock.requests().len(), 6);
 }
 
+// ---------------------------------------------------------------- several apps in one repository
+
+fn several() -> Value {
+    let apps = json!([
+        {"name": "docs", "kind": "web", "root": "apps/docs", "framework": "Astro", "build": null},
+        {"name": "mailer", "kind": "worker", "root": "server", "framework": "go", "build": "go build ./cmd/mailer"},
+        {"name": "web", "kind": "web", "root": "apps/web", "framework": "Next.js", "build": null},
+    ]);
+    deployment(
+        3,
+        "failed",
+        json!({"source": {"type": "git"}, "status_message": "detection_failed",
+               "status_detail": "service web: this repository holds more than one app",
+               "choice": {"service_name": "web", "apps": apps}}),
+    )
+}
+
+#[test]
+fn deploy_lists_the_apps_of_a_repository_and_takes_the_answer() {
+    let mock = Mock::start(vec![
+        ok(environments()),
+        created(deployment(3, "queued", json!({"source": {"type": "git"}}))),
+        ok(several()),
+        ok(environments()),
+        ok(several()),
+        ok(environments()),
+        created(deployment(4, "queued", json!({"source": {"type": "git"}}))),
+    ]);
+    let sb = mock.sandbox();
+    let out = sb.run(&with(&["deploy", "--from-git", "--wait", "--interval", "10ms"]), "");
+    out.expect(1);
+    let found =
+        "found      docs (Astro, apps/docs)\nfound      mailer (worker, server)\nfound      web (Next.js, apps/web)";
+    assert!(out.stdout.contains(found), "{}", out.stdout);
+    assert!(out.stderr.contains("`oxa deploy --from-git --app <name>`"), "{}", out.stderr);
+    assert!(!out.stderr.contains("add a Dockerfile"), "{}", out.stderr);
+    let out = sb.run(&with(&["deployments", "show", DEPLOYMENT]), "");
+    out.expect(0);
+    assert!(out.stdout.contains(found) && out.stderr.contains("--app <name>"), "{}", out.all_output());
+
+    sb.run(&with(&["deploy", "--from-git", "--app", "web", "--app", "mailer", "--no-wait"]), "").expect(0);
+    let reqs = mock.requests();
+    assert_eq!(body(&reqs[6]), json!({"source": {"type": "git"}, "apps": ["web", "mailer"]}));
+    // Its name, not its folder; and an image is of no repository.
+    let out = sb.run(&with(&["deploy", "--app", "apps/web"]), "");
+    out.expect(2);
+    assert!(out.stderr.contains("it takes the name of an app"), "{}", out.stderr);
+    sb.run(&with(&["deploy", "--app", "web", "--image", &image()]), "").expect(2);
+    assert_eq!(mock.requests().len(), 7);
+}
+
+#[test]
+fn mcp_lists_the_apps_of_a_repository_and_takes_the_answer() {
+    let mock = Mock::start(vec![
+        ok(several()),
+        ok(environments()),
+        created(deployment(4, "queued", json!({"source": {"type": "git"}}))),
+    ]);
+    let sb = mock.sandbox();
+    let mut client = mcp(&sb);
+    let failed = client.call("deploy_status", json!({"deployment": DEPLOYMENT}));
+    let failed = structured(&failed);
+    assert_eq!(failed["deployment"]["choice"]["apps"][2]["name"], "web");
+    assert!(failed["hint"].as_str().unwrap().contains("deploy_create with from_git: true and `apps`"), "{failed}");
+    let sent = client.call("deploy_create", tool_args(json!({"from_git": true, "apps": ["web", "docs"]})));
+    assert_eq!(structured(&sent)["status"], "in_progress", "{sent}");
+    assert_eq!(body(&mock.requests()[2]), json!({"source": {"type": "git"}, "apps": ["web", "docs"]}));
+    let wrong = json!({"apps": ["web"], "images": {"web": image()}});
+    assert_eq!(client.call("deploy_create", tool_args(wrong))["isError"], true);
+    assert_eq!(mock.requests().len(), 3);
+}
+
 // ---------------------------------------------------------------- what the code needs
 
 /// One that has made what nobody has to be asked for. Redis and two variables are left.

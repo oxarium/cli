@@ -1,6 +1,6 @@
 //! `deployments list|show|cancel|wait|logs`, `promote`, `rollback`.
 
-use super::deploy::{deployment_fields, finish, follow, resolve_deployment, say_missing, target};
+use super::deploy::{deployment_fields, finish, follow, resolve_deployment, say_choice, say_missing, target};
 use super::{Ctx, page_request};
 use crate::api::collect_pages;
 use crate::api::models::{Deployment, LogLine};
@@ -32,6 +32,7 @@ pub fn run(ctx: &Ctx, cmd: DeploymentsCmd) -> Result<Exit> {
                 for line in progress::plan_lines(d) {
                     ctx.out.line(&line);
                 }
+                say_choice(ctx, d);
                 if let Some(hint) = progress::failure_hint(d) {
                     ctx.out.note(&format!("hint: {hint}"));
                 }

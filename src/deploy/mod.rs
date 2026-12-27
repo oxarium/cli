@@ -2,6 +2,7 @@
 //! `oxa deploy` does around the API calls. These modules are free of HTTP so
 //! that they can be tested on their own.
 //!
+//! - `choice`: which of several apps in one repository run
 //! - `config`: `oxarium.toml` (which services, where the migrations are)
 //! - `image`: `image@sha256:…` references
 //! - `migrations`: the `.sql` files sent with a deployment
@@ -15,6 +16,7 @@
 //! - `sse`: Server-Sent Events of the live log tail
 
 pub mod archive;
+pub mod choice;
 pub mod config;
 pub mod create;
 pub mod detect;
