@@ -1,5 +1,5 @@
 //! `deploy`: create a deployment from images, from a local build, from the
-//! uploaded source, or from a compose file, then follow it
+//! uploaded source, from the linked repository, or from a compose file, then follow it
 //! (`contract/compute.md`, "Deployments"; `contract/apps.md`).
 
 use std::path::{Path, PathBuf};
@@ -243,7 +243,7 @@ pub fn run(ctx: &Ctx, args: DeployArgs) -> Result<Exit> {
         return Err(Error::usage("--preview picks the branch's preview environment; do not pass --env with it"));
     }
     if let Some(sha) = &args.git_sha
-        && !is_git_sha(sha)
+        && !create::is_git_sha(sha)
     {
         return Err(Error::usage("--git-sha takes the full commit id (40 hex characters)"));
     }
@@ -256,6 +256,9 @@ pub fn run(ctx: &Ctx, args: DeployArgs) -> Result<Exit> {
              projects",
             brand::BIN_NAME
         )));
+    }
+    if args.from_git {
+        return deploy_repository(ctx, &args);
     }
     let session = ctx.session()?;
     let client = &session.client;
@@ -334,6 +337,23 @@ fn say_where(ctx: &Ctx, what: &str, project: &ProjectRef, env: &Environment, arg
     ctx.out.note(&format!("Deploying {} to {to}", display(what)));
 }
 
+/// `--from-git`: the instance fetches the repository that the project is linked to, and builds it. What it took is said
+/// by the deployment, so nothing of the working directory goes with it.
+fn deploy_repository(ctx: &Ctx, args: &DeployArgs) -> Result<Exit> {
+    let branch = args.git_branch.as_deref().or(args.preview.as_deref());
+    let source = create::repository_source(branch, args.git_sha.as_deref());
+    let session = ctx.session()?;
+    let client = &session.client;
+    let (project, env) = destination(ctx, &session, args)?;
+    let mut request = Map::from_iter([("source".to_owned(), source)]);
+    if let Some(branch) = &args.preview {
+        request.insert("preview".to_owned(), json!({ "branch": branch }));
+    }
+    say_where(ctx, "the linked repository", &project, &env, args);
+    let created = client.create_deployment(&env.id, &Value::Object(request), ctx.reason())?;
+    finish(ctx, client, create::without_upload(created), &args.wait)
+}
+
 /// `--compose`: the services of a compose file, in a project that exists.
 fn deploy_compose(ctx: &Ctx, args: &DeployArgs, file: &Path) -> Result<Exit> {
     let mut asked = apps::asked(None, Some(file), &args.compose, &args.own_database)?;
@@ -372,10 +392,6 @@ fn project_dir(session: &Session, dir: Option<&Path>) -> Result<PathBuf> {
     Ok(chosen)
 }
 
-fn is_git_sha(sha: &str) -> bool {
-    sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
 /// What Git says about the directory, with the flags on top. Informational.
 fn git_info(dir: &Path, args: &DeployArgs) -> Option<Value> {
     let git = |arguments: &[&str]| -> Option<String> {
@@ -391,7 +407,7 @@ fn git_info(dir: &Path, args: &DeployArgs) -> Option<Value> {
         let text = text.trim();
         (output.status.success() && !text.is_empty()).then(|| text.to_owned())
     };
-    let sha = args.git_sha.clone().or_else(|| git(&["rev-parse", "HEAD"])).filter(|s| is_git_sha(s));
+    let sha = args.git_sha.clone().or_else(|| git(&["rev-parse", "HEAD"])).filter(|s| create::is_git_sha(s));
     let branch = args
         .git_branch
         .clone()
@@ -522,16 +538,4 @@ fn build_local(
     let images = outcome?;
     closed?;
     Ok(images)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn git_shas() {
-        assert!(is_git_sha(&"a1".repeat(20)));
-        assert!(!is_git_sha("a1b2c3"));
-        assert!(!is_git_sha(&"A1".repeat(20)));
-    }
 }

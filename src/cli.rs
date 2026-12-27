@@ -120,8 +120,11 @@ pub enum Command {
     /// Managed Postgres: one database per environment
     #[command(visible_aliases = ["database", "databases"])]
     Db(DbArgs),
-    /// Deploy the linked directory: upload the source, or images built elsewhere or here
+    /// Deploy the linked directory (its source, or images built elsewhere or here), or the linked Git repository
     Deploy(Box<DeployArgs>),
+    /// The Git repository that the project is linked to, and the last push that arrived
+    #[command(visible_alias = "repo")]
+    Repository,
     /// Apps: search the app store, install one, or a compose file of your own
     #[command(visible_alias = "app")]
     Apps(AppsArgs),
@@ -458,6 +461,10 @@ pub struct DeployArgs {
     /// Deploy the services of a compose file, or of its directory ("-" reads stdin)
     #[arg(long = "compose", value_name = "PATH", conflicts_with_all = ["image", "build", "dir"])]
     pub file: Option<PathBuf>,
+    /// Deploy the linked Git repository, which the instance fetches and builds itself: its production branch,
+    /// or --git-branch, or --git-sha
+    #[arg(long, conflicts_with_all = ["image", "build", "file", "dir", "pull_request"])]
+    pub from_git: bool,
     #[command(flatten)]
     pub compose: ComposeArgs,
     /// --compose: run this Postgres of the file as a container of its own, not on the one that the apps share
@@ -475,10 +482,12 @@ pub struct DeployArgs {
     /// --build local: platform of the images
     #[arg(long, value_name = "OS/ARCH", requires = "build", default_value = crate::deploy::docker::DEFAULT_PLATFORM)]
     pub platform: String,
-    /// Commit recorded with the deployment [default: from the local Git repository]
+    /// Commit recorded with the deployment [default: from the local Git repository]; with --from-git the commit to
+    /// deploy
     #[arg(long, value_name = "SHA")]
     pub git_sha: Option<String>,
-    /// Branch recorded with the deployment [default: from the local Git repository]
+    /// Branch recorded with the deployment [default: from the local Git repository]; with --from-git the branch to
+    /// deploy
     #[arg(long, value_name = "BRANCH")]
     pub git_branch: Option<String>,
     /// Pull request number recorded with the deployment

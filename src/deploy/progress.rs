@@ -55,7 +55,7 @@ pub fn failure_hint(message: &str) -> Option<&'static str> {
             "Nothing to build was detected in the service's root; set `builder` in oxarium.toml or add a Dockerfile."
         }
         "start_command_required" => "Set `start` for the service in oxarium.toml.",
-        "source_fetch_failed" => "The source could not be fetched; deploy again.",
+        "source_fetch_failed" => "The source could not be fetched; the detail says why. Deploy again once it is there.",
         "build_failed" => "The build failed; `oxa deployments logs <id>` shows its output.",
         "build_out_of_memory" => {
             "The build needed more memory than the builder has; build elsewhere with `oxa deploy --build local` or \

@@ -66,6 +66,24 @@ pub fn images_source(dir: &Path, loaded: &config::Loaded, images: &docker::Image
     Ok(Value::Object(source))
 }
 
+/// `source` of a deployment of the linked repository: a commit, else the newest one of a branch, else of the
+/// production branch.
+pub fn repository_source(branch: Option<&str>, commit: Option<&str>) -> Value {
+    let mut source = Map::from_iter([("type".to_owned(), json!("git"))]);
+    if let Some(branch) = branch {
+        source.insert("branch".to_owned(), json!(branch));
+    }
+    if let Some(commit) = commit {
+        source.insert("sha".to_owned(), json!(commit));
+    }
+    Value::Object(source)
+}
+
+/// A full commit id.
+pub fn is_git_sha(sha: &str) -> bool {
+    sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 /// The deployment of a creation answer; the presigned upload URL is dropped.
 pub fn without_upload(created: Json<DeploymentCreated>) -> Json<Deployment> {
     let mut raw = created.raw;
@@ -197,6 +215,17 @@ mod tests {
             images_source(bare.path(), &loaded, &other).unwrap(),
             json!({"type": "images", "images": {"api": format!("r.example/p/api@{DIGEST}")}})
         );
+    }
+
+    #[test]
+    fn the_linked_repository_is_asked_for_by_commit_by_branch_or_as_it_is() {
+        let sha = "a1".repeat(20);
+        assert_eq!(repository_source(None, None), json!({"type": "git"}));
+        assert_eq!(repository_source(Some("next"), None), json!({"type": "git", "branch": "next"}));
+        assert_eq!(repository_source(None, Some(&sha)), json!({"type": "git", "sha": sha}));
+        assert!(is_git_sha(&sha));
+        assert!(!is_git_sha("a1b2c3"));
+        assert!(!is_git_sha(&"A1".repeat(20)));
     }
 
     #[test]

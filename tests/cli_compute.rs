@@ -566,6 +566,152 @@ fn deploy_preview_goes_to_production_with_the_branch() {
     out.expect(2);
 }
 
+// ---------------------------------------------------------------- the linked repository
+
+fn repository_link(git: Value) -> Value {
+    json!({"provider": "git", "installation_id": null, "repository": "acme/shop", "production_branch": "main",
+           "previews": "all_branches", "git": git, "linked_by": {"type": "account", "id": null, "name": "Ana"},
+           "linked_at": "2026-12-27T06:00:00Z"})
+}
+
+fn by_key() -> Value {
+    repository_link(json!({
+        "url": "ssh://git@git.example.com/acme/shop", "auth": "key", "username": null,
+        "public_key": "ssh-ed25519 AAAAC3Nz oxarium",
+        "host_key": {"type": "ssh-ed25519", "fingerprint": "SHA256:abc", "learned": true},
+        "webhook": {"url": "https://console.example.com/webhooks/git/0193", "last_at": "2026-12-27T07:12:00Z",
+                    "last_result": "deployed"}
+    }))
+}
+
+#[test]
+fn deploy_from_git_asks_for_the_linked_repository_and_sends_nothing_of_the_directory() {
+    let from_git = || created(deployment(3, "queued", json!({"source": {"type": "git"}})));
+    let mock = Mock::start(vec![
+        ok(environments()),
+        from_git(),
+        ok(environments()),
+        from_git(),
+        ok(environments()),
+        from_git(),
+    ]);
+    let sb = mock.sandbox();
+    project_files(&sb);
+    let sha = "a1".repeat(20);
+    sb.run(&with(&["--json", "deploy", "--from-git", "--no-wait"]), "").expect(0);
+    sb.run(&with(&["--json", "deploy", "--from-git", "--git-branch", "next", "--no-wait"]), "").expect(0);
+    let preview = ["--json", "deploy", "--from-git", "--git-sha", sha.as_str(), "--preview", "feat/cart", "--no-wait"];
+    sb.run(&[&preview[..], &["--project", PROJECT]].concat(), "").expect(0);
+    let reqs = mock.requests();
+    assert!(reqs[1].line.starts_with(&format!("POST /v1/environments/{ENV}/deployments ")));
+    assert_eq!(body(&reqs[1]), json!({"source": {"type": "git"}}));
+    assert_eq!(body(&reqs[3]), json!({"source": {"type": "git", "branch": "next"}}));
+    assert_eq!(
+        body(&reqs[5]),
+        json!({"source": {"type": "git", "branch": "feat/cart", "sha": sha}, "preview": {"branch": "feat/cart"}})
+    );
+    // Images, a directory or a build of one's own are something else.
+    for other in [["--image", "web=x"], ["--dir", "."], ["--build", "local"], ["--pull-request", "7"]] {
+        sb.run(&with(&[&["deploy", "--from-git"][..], &other[..]].concat()), "").expect(2);
+    }
+    assert_eq!(mock.requests().len(), 6);
+}
+
+#[test]
+fn repository_shows_the_link_and_what_became_of_the_last_push() {
+    let public = repository_link(json!({
+        "url": "https://gitlab.com/acme/shop", "auth": "none", "username": null, "public_key": null, "host_key": null,
+        "webhook": {"url": "https://console.example.com/webhooks/git/0193", "last_at": null, "last_result": null}
+    }));
+    let mut fresh = public.clone();
+    fresh["production_branch"] = Value::Null;
+    let github = json!({"provider": "github", "installation_id": 7, "repository": "acme/shop",
+        "production_branch": "main", "previews": "pull_requests", "git": null,
+        "linked_by": {"type": "account", "id": null, "name": "Ana"}, "linked_at": "2026-12-27T06:00:00Z"});
+    let mock = Mock::start(vec![ok(by_key()), ok(by_key()), ok(fresh), ok(github)]);
+    let sb = mock.sandbox();
+    let out = sb.run(&["repository", "--project", PROJECT], "");
+    out.expect(0);
+    for told in [
+        "ssh://git@git.example.com/acme/shop",
+        "deploy key",
+        "ssh-ed25519 AAAAC3Nz oxarium",
+        "ssh-ed25519 SHA256:abc",
+        "2026-12-27 07:12",
+        "deployed",
+        "account:Ana",
+    ] {
+        assert!(out.stdout.contains(told), "{told}: {}", out.stdout);
+    }
+    let out = sb.run(&["--json", "repo", "--project", PROJECT], "");
+    out.expect(0);
+    assert_eq!(out.json(), by_key());
+    let out = sb.run(&["repository", "--project", PROJECT], "");
+    out.expect(0);
+    for told in ["https://gitlab.com/acme/shop", "the default one", "public", "none yet"] {
+        assert!(out.stdout.contains(told), "{told}: {}", out.stdout);
+    }
+    let out = sb.run(&["repository", "--project", PROJECT], "");
+    out.expect(0);
+    assert!(out.stdout.contains("GitHub App") && !out.stdout.contains("Webhook"), "{}", out.stdout);
+    let reqs = mock.requests();
+    assert!(reqs[0].line.starts_with(&format!("GET /v1/projects/{PROJECT}/repository ")));
+}
+
+#[test]
+fn a_project_without_a_repository_says_who_links_one() {
+    let mock = Mock::start(vec![ok(environments()), problem(409, "repository_not_linked"), problem(404, "not_found")]);
+    let sb = mock.sandbox();
+    let out = sb.run(&with(&["deploy", "--from-git"]), "");
+    out.expect(5);
+    assert!(out.stderr.contains("An admin links a Git repository in the dashboard"), "{}", out.stderr);
+    let out = sb.run(&["repository", "--project", PROJECT], "");
+    out.expect(4);
+    assert!(out.stderr.contains("not linked to a Git repository"), "{}", out.stderr);
+}
+
+#[test]
+fn mcp_deploys_the_linked_repository_and_says_what_it_is() {
+    let mock = Mock::start(vec![
+        ok(by_key()),
+        problem(404, "not_found"),
+        ok(environments()),
+        created(deployment(3, "queued", json!({"source": {"type": "git"}}))),
+        ok(environments()),
+        created(deployment(4, "queued", json!({"source": {"type": "git"}}))),
+    ]);
+    let sb = mock.sandbox();
+    let mut client = mcp(&sb);
+    let link = structured(&client.call("repository_get", json!({"project": PROJECT}))).clone();
+    assert_eq!(link["linked"], true);
+    assert_eq!(link["repository"]["git"]["public_key"], "ssh-ed25519 AAAAC3Nz oxarium");
+    let none = client.call("repository_get", json!({"project": PROJECT}));
+    assert_ne!(none["isError"], true, "{none}");
+    assert_eq!(structured(&none)["linked"], false);
+
+    let sent = client.call("deploy_create", tool_args(json!({"from_git": true})));
+    assert_eq!(structured(&sent)["status"], "in_progress", "{sent}");
+    let preview = json!({"project": PROJECT, "preview_branch": "feat/cart", "from_git": true});
+    assert_eq!(structured(&client.call("deploy_create", preview))["status"], "in_progress");
+    let reqs = mock.requests();
+    assert_eq!(body(&reqs[3]), json!({"source": {"type": "git"}}));
+    assert_eq!(
+        body(&reqs[5]),
+        json!({"source": {"type": "git", "branch": "feat/cart"}, "preview": {"branch": "feat/cart"}})
+    );
+
+    // What does not fit together is refused before anything is sent.
+    for wrong in [
+        json!({"from_git": true, "directory": "."}),
+        json!({"from_git": true, "images": {"web": image()}}),
+        json!({"branch": "main"}),
+        json!({"from_git": true, "commit": "a1b2c3"}),
+    ] {
+        assert_eq!(client.call("deploy_create", tool_args(wrong))["isError"], true);
+    }
+    assert_eq!(mock.requests().len(), 6);
+}
+
 // ---------------------------------------------------------------- deployments
 
 #[test]

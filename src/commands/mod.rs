@@ -27,6 +27,7 @@ mod logs;
 mod members;
 mod migrations;
 mod projects;
+mod repository;
 mod services;
 mod settings;
 mod users;
@@ -137,6 +138,7 @@ pub fn run(cli: Cli, out: Output) -> Result<Exit> {
         Command::Unlink => link::unlink(&ctx),
         Command::Workspaces(cmd) => workspaces::run(&ctx, cmd),
         Command::Projects(cmd) => projects::run(&ctx, cmd),
+        Command::Repository => repository::run(&ctx),
         Command::Envs(cmd) => envs::run(&ctx, cmd),
         Command::Vars(cmd) => vars::run(&ctx, cmd),
         Command::Alerts(cmd) => alerts::run(&ctx, cmd),

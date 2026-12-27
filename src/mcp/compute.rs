@@ -50,6 +50,14 @@ pub struct DeployCreateArgs {
     /// Images built elsewhere: service name -> "image@sha256:<digest>" (tags without a digest are refused).
     /// Leave out to upload the directory's source and build on the instance.
     pub images: Option<BTreeMap<String, String>>,
+    /// true: deploy the Git repository that the project is linked to (repository_get), which the instance fetches and
+    /// builds itself: the newest commit of its production branch, or of `branch`, or `commit`. Leave out `images` and
+    /// `directory`.
+    pub from_git: Option<bool>,
+    /// With from_git: the branch whose newest commit is deployed.
+    pub branch: Option<String>,
+    /// With from_git: the commit to deploy, its full id (40 hex characters).
+    pub commit: Option<String>,
     /// Project directory with oxarium.toml and the source. Default: the linked directory.
     pub directory: Option<String>,
     /// Deploy to this Git branch's preview environment (created when missing) instead of `environment`.
@@ -61,6 +69,12 @@ pub struct DeployCreateArgs {
     pub project: Option<String>,
     /// Why this change is made; stored in the audit log.
     pub reason: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct RepositoryArgs {
+    /// Project id, slug or name. Default: the linked project.
+    pub project: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -345,8 +359,31 @@ impl Backend {
         Ok(deployment_value(&deployment, approval_url.as_deref()))
     }
 
+    pub fn repository_get(&self, args: &RepositoryArgs) -> Result<Value> {
+        let project = self.project(args.project.as_deref())?;
+        match self.client()?.repository(&project.id) {
+            Ok(link) => Ok(json!({ "linked": true, "repository": link.raw })),
+            Err(e) if e.code() == "not_found" => Ok(json!({
+                "linked": false,
+                "message": "The project is not linked to a Git repository. Only a workspace admin can link one, in the \
+                            dashboard, in the project's settings.",
+            })),
+            Err(e) => Err(e),
+        }
+    }
+
     pub fn deploy_create(&self, args: &DeployCreateArgs) -> Result<Value> {
         let client = self.client()?;
+        let from_git = args.from_git == Some(true);
+        if from_git && (args.images.is_some() || args.directory.is_some()) {
+            return Err(Error::invalid("from_git deploys the linked repository: leave out `images` and `directory`"));
+        }
+        if !from_git && (args.branch.is_some() || args.commit.is_some()) {
+            return Err(Error::invalid("`branch` and `commit` go with from_git: true"));
+        }
+        if args.commit.as_deref().is_some_and(|commit| !create::is_git_sha(commit)) {
+            return Err(Error::invalid("`commit` takes the full commit id (40 hex characters)"));
+        }
         let images = match &args.images {
             Some(images) => {
                 let arguments: Vec<String> =
@@ -375,6 +412,16 @@ impl Backend {
             (None, Some(environment)) => self.resolver()?.environment(&project, Some(environment))?,
             (None, None) => return Err(Error::invalid("pass environment (or preview_branch)")),
         };
+        if from_git {
+            let branch = args.branch.as_deref().or(args.preview_branch.as_deref());
+            let source = create::repository_source(branch, args.commit.as_deref());
+            let mut request = Map::from_iter([("source".to_owned(), source)]);
+            if let Some(branch) = &args.preview_branch {
+                request.insert("preview".to_owned(), json!({ "branch": branch }));
+            }
+            let created = client.create_deployment(&env.id, &Value::Object(request), args.reason.as_deref())?;
+            return self.settle(client, create::without_upload(created), args.wait_seconds);
+        }
         let dir = self.directory(args.directory.as_deref());
         if let Some(dir) = &dir
             && !dir.is_dir()

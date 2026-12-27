@@ -360,6 +360,9 @@ impl Error {
                 "This instance does not build from source. Build here and deploy the images: `{bin} deploy --build \
                  local` (needs Docker), or `{bin} deploy --image service=image@sha256:…`."
             ),
+            "repository_not_linked" => {
+                "An admin links a Git repository in the dashboard, in the project's settings.".to_owned()
+            }
             "compute_not_ready" => {
                 "The instance cannot run apps yet (no node, registry or router ready); ask its operator.".to_owned()
             }

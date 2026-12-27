@@ -20,7 +20,7 @@ use super::billing::{
 };
 use super::compute::{
     DeployCancelArgs, DeployCreateArgs, DeployListArgs, DeployPromoteArgs, DeployRollbackArgs, DeployStatusArgs,
-    EnvArgs, LogsQueryArgs, MigrationApplyArgs, MigrationPlanArgs, ServicesUpdateArgs,
+    EnvArgs, LogsQueryArgs, MigrationApplyArgs, MigrationPlanArgs, RepositoryArgs, ServicesUpdateArgs,
 };
 use super::data_api::{DataApiArgs, DataApiUpdateArgs};
 use super::exec::ServicesExecArgs;
@@ -293,11 +293,20 @@ impl Server {
 
     #[tool(
         name = "deploy_create",
-        description = "Deploy to an environment: images by digest, or upload the directory's source. Production may wait for approval.",
+        description = "Deploy images by digest, the directory's source or the linked repository. Production may wait for approval.",
         annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = false, open_world_hint = false)
     )]
     async fn deploy_create(&self, Parameters(args): Parameters<DeployCreateArgs>) -> CallToolResult {
         self.call(move |b| b.deploy_create(&args)).await
+    }
+
+    #[tool(
+        name = "repository_get",
+        description = "The Git repository a project is linked to: address, branch, deploy key, the last push that arrived.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn repository_get(&self, Parameters(args): Parameters<RepositoryArgs>) -> CallToolResult {
+        self.call(move |b| b.repository_get(&args)).await
     }
 
     #[tool(
@@ -768,6 +777,7 @@ mod tests {
                 "migration_status",
                 "project_create",
                 "project_list",
+                "repository_get",
                 "services_exec",
                 "services_list",
                 "services_update",
@@ -792,6 +802,7 @@ mod tests {
                     "logs_query",
                     "db_migration_plan",
                     "migration_status",
+                    "repository_get",
                     "ledger_balance",
                     "analytics_report",
                     "analytics_overview",

@@ -536,6 +536,55 @@ impl Meta {
     }
 }
 
+/// The Git repository that a project is linked to.
+#[derive(Clone, Debug, Deserialize)]
+pub struct RepositoryLink {
+    /// `github`: one that GitHub's app reads. `git`: any other, by its address.
+    pub provider: String,
+    pub repository: String,
+    /// `None`: the repository's default one, which its first build finds out.
+    #[serde(default)]
+    pub production_branch: Option<String>,
+    #[serde(default)]
+    pub previews: String,
+    #[serde(default)]
+    pub git: Option<GitLink>,
+    #[serde(default)]
+    pub linked_by: Option<Actor>,
+    #[serde(default)]
+    pub linked_at: String,
+}
+
+/// What a link by address has besides.
+#[derive(Clone, Debug, Deserialize)]
+pub struct GitLink {
+    pub url: String,
+    #[serde(default)]
+    pub auth: String,
+    /// The line that lets this project's builds in, for the repository's deploy keys.
+    #[serde(default)]
+    pub public_key: Option<String>,
+    #[serde(default)]
+    pub host_key: Option<GitHostKey>,
+    #[serde(default)]
+    pub webhook: GitWebhook,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct GitHostKey {
+    #[serde(rename = "type", default)]
+    pub kind: String,
+    pub fingerprint: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct GitWebhook {
+    pub url: String,
+    pub last_at: Option<String>,
+    pub last_result: Option<String>,
+}
+
 /// A service definition (project level).
 #[derive(Clone, Debug, Deserialize)]
 pub struct Service {

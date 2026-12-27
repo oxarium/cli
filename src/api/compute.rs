@@ -9,7 +9,7 @@ use serde_json::{Map, Value, json};
 
 use super::models::{
     AppliedMigration, CronRun, Deployment, DeploymentCreated, Domain, Items, LogPage, Meta, MigrationPlan,
-    MigrationResult, Page, Service, ServiceRuntime,
+    MigrationResult, Page, RepositoryLink, Service, ServiceRuntime,
 };
 use super::url::{id_segment, query_string};
 use super::{Change, Client, Json, Method, RequestOptions};
@@ -105,6 +105,11 @@ impl Client {
     /// `GET /v1/meta`: version and feature flags (`compute`, `builds`, ...).
     pub fn meta(&self) -> Result<Json<Meta>> {
         self.get("/v1/meta")
+    }
+
+    /// The Git repository that a project is linked to; `404` without one.
+    pub fn repository(&self, project_id: &str) -> Result<Json<RepositoryLink>> {
+        self.get(&format!("/v1/projects/{}/repository", id_segment("project", project_id)?))
     }
 
     // ------------------------------------------------------------ services
