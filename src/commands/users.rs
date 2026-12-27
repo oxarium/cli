@@ -70,7 +70,21 @@ pub fn run(ctx: &Ctx, cmd: UsersCmd) -> Result<Exit> {
             let ws = resolver.workspace(ctx.global.workspace.as_deref())?;
             let found = find_user(client, &ws.id, &user)?;
             let project = session.optional_project(&ctx.global)?;
-            let detail = client.end_user(&ws.id, &found.id, project.as_ref().map(|p| p.id.as_str()))?;
+            let mut detail = client.end_user(&ws.id, &found.id)?;
+            if let Some(project) = project {
+                match client.account(&project.id, &found.id) {
+                    Ok(account) => {
+                        for person in [&mut detail.value, &mut detail.raw] {
+                            if let Some(person) = person.as_object_mut() {
+                                person.insert("attributes".to_owned(), account.raw["attributes"].clone());
+                            }
+                        }
+                    }
+                    // They have no account there.
+                    Err(error) if error.exit() == Exit::NotFound => {}
+                    Err(error) => return Err(error),
+                }
+            }
             ctx.show(&detail, |u| show_user(ctx, u));
             Ok(Exit::Ok)
         }
@@ -125,7 +139,7 @@ pub fn run(ctx: &Ctx, cmd: UsersCmd) -> Result<Exit> {
             let found = find_user(client, &ws.id, &user)?;
             let email = match found.email {
                 Some(email) => email,
-                None => client.end_user(&ws.id, &found.id, None)?.raw["email"]
+                None => client.end_user(&ws.id, &found.id)?.raw["email"]
                     .as_str()
                     .ok_or_else(|| Error::invalid_response("the user has no email"))?
                     .to_owned(),

@@ -7,7 +7,7 @@
 
 mod common;
 
-use common::{Mock, PROJECT, Reply, Request, TOKEN, ok};
+use common::{Mock, PROJECT, Reply, Request, TOKEN, ok, problem};
 use serde_json::{Value, json};
 
 const WS: &str = "0193b5e0-7c1a-7d2e-9f00-00000000000c";
@@ -119,6 +119,30 @@ fn users_show_by_email_looks_the_id_up_first() {
     starts(&reqs[0], &format!("GET /v1/workspaces/{WS}/users?search=ana%40example.com&limit=100"));
     starts(&reqs[1], &format!("GET /v1/workspaces/{WS}/users/{USER}"));
     assert_eq!(reqs.len(), 2);
+}
+
+/// A person's page has the attributes that the projects share; a project's own are on the page of their account there.
+#[test]
+fn users_show_has_the_attributes_of_the_project_too() {
+    let mut person = user(USER, "ana@example.com");
+    person["attributes"] = json!({"plan": "pro"});
+    let mut account = user(USER, "ana@shop.test");
+    account["attributes"] = json!({"plan": "pro", "score": 3});
+    let mock = Mock::start(vec![ok(person.clone()), ok(account), ok(person), problem(404, "not_found")]);
+    let sb = mock.sandbox();
+    let args = ["users", "show", USER, "--workspace", WS, "--project", PROJECT, "--json"];
+    for attributes in [json!({"plan": "pro", "score": 3}), json!({"plan": "pro"})] {
+        let out = sb.run(&args, "");
+        out.expect(0);
+        let shown = out.json();
+        assert_eq!((&shown["email"], &shown["attributes"]), (&json!("ana@example.com"), &attributes));
+    }
+    let reqs = mock.requests();
+    for asked in reqs.chunks(2) {
+        starts(&asked[0], &format!("GET /v1/workspaces/{WS}/users/{USER}"));
+        starts(&asked[1], &format!("GET /v1/projects/{PROJECT}/users/{USER}"));
+    }
+    assert_eq!(reqs.len(), 4);
 }
 
 #[test]
@@ -352,12 +376,13 @@ fn auth_project_patches_only_what_changes() {
                          "disabled_methods": ["password"],
                          "branding": {"app_name": "Shop", "accent": "#000000", "logo_url": null,
                                       "terms_url": null, "privacy_url": null},
-                         "oidc": {"issuer": null, "client_id": "shop", "redirect_uris": ["https://a.test/cb"],
+                         "oidc": {"issuer": "https://k3x9.apps.test/auth/v1", "client_id": "shop",
+                                  "redirect_uris": ["https://a.test/cb"],
                                   "automatic_redirect_uris": [], "post_logout_redirect_uris": []},
                          "users": {"total": 0, "new_7d": 0, "active_7d": 0, "banned": 0}});
     let mock = Mock::start(vec![ok(current.clone()), ok(current)]);
     let sb = mock.sandbox();
-    sb.run(
+    let out = sb.run(
         &[
             "auth",
             "project",
@@ -373,8 +398,13 @@ fn auth_project_patches_only_what_changes() {
             "#ff8800",
         ],
         "",
-    )
-    .expect(0);
+    );
+    out.expect(0);
+    assert!(
+        out.stdout.contains("https://k3x9.apps.test/auth/v1"),
+        "what an OpenID Connect library needs: {}",
+        out.stdout
+    );
     sb.run(&["auth", "project", "--project", PROJECT, "--accent", "orange"], "").expect(5);
     let reqs = mock.requests();
     starts(&reqs[1], &format!("PATCH /v1/projects/{PROJECT}/auth"));

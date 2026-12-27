@@ -217,10 +217,15 @@ impl Client {
 
     // ------------------------------------------------------------ end users
 
-    /// `GET /v1/workspaces/{id}/users/{user_id}`: one person; `project_id` adds that project's attributes.
-    pub fn end_user(&self, workspace_id: &str, user_id: &str, project_id: Option<&str>) -> Result<Json<Value>> {
-        let query = query_string(&[("project_id", project_id)]);
-        self.get(&format!("{}{query}", user_path(workspace_id, user_id)?))
+    /// `GET /v1/workspaces/{id}/users/{user_id}`: one person, with the attributes that the projects share.
+    pub fn end_user(&self, workspace_id: &str, user_id: &str) -> Result<Json<Value>> {
+        self.get(&user_path(workspace_id, user_id)?)
+    }
+
+    /// `GET /v1/projects/{id}/users/{user_id}`: an account, with the project's own attributes besides the shared ones.
+    pub fn account(&self, project_id: &str, user_id: &str) -> Result<Json<Value>> {
+        let (project, user) = (id_segment("project", project_id)?, id_segment("user", user_id)?);
+        self.get(&format!("/v1/projects/{project}/users/{user}"))
     }
 
     /// `POST …/users/{user_id}/ban` `{ reason }`: applied or held for approval (`user.ban`).

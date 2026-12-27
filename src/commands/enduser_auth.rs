@@ -375,7 +375,6 @@ fn workspace_fields(v: &Value) -> Vec<(&'static str, String)> {
         ("Workspace sign-in", if v["enabled"] == true { "on".to_owned() } else { "off".to_owned() }),
         ("Slug", value_text(&v["slug"])),
         ("Login URL", value_text(&v["login_url"])),
-        ("Issuer", value_text(&v["issuer"])),
         ("Sign-up", value_text(&v["signup"])),
         ("Methods", enabled_methods(&v["methods"])),
     ];
@@ -420,6 +419,7 @@ fn project_fields(v: &Value) -> Vec<(&'static str, String)> {
         ("Turned off", value_text(&v["disabled_methods"])),
         ("App name", value_text(&v["branding"]["app_name"])),
         ("Accent", value_text(&v["branding"]["accent"])),
+        ("Issuer", value_text(&v["oidc"]["issuer"])),
         ("Client id", value_text(&v["oidc"]["client_id"])),
         ("Redirect URIs", value_text(&v["oidc"]["redirect_uris"])),
     ];
