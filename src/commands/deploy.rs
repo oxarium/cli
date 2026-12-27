@@ -321,10 +321,10 @@ fn destination(ctx: &Ctx, session: &Session, args: &DeployArgs) -> Result<(Proje
     if args.preview.is_none() {
         return target(ctx, session);
     }
-    let project = session.resolver().project(ctx.global.project.as_deref(), ctx.global.workspace.as_deref())?;
-    let environments = session.client.environments(&project.id)?.value.data;
-    let production = environments.into_iter().find(|e| e.kind == "production");
-    Ok((project, production.ok_or_else(|| Error::not_found("the project has no production environment"))?))
+    let resolver = session.resolver();
+    let project = resolver.project(ctx.global.project.as_deref(), ctx.global.workspace.as_deref())?;
+    let production = resolver.production(&project)?;
+    Ok((project, production))
 }
 
 /// The request without its source.

@@ -8,11 +8,12 @@ use std::time::Duration;
 use serde_json::{Map, Value, json};
 
 use super::models::{
-    AppliedMigration, CronRun, Deployment, DeploymentCreated, Domain, Items, LogPage, Meta, MigrationPlan,
+    AppliedMigration, CronRun, Deployment, DeploymentCreated, Disk, Domain, Items, LogPage, Meta, MigrationPlan,
     MigrationResult, Page, RepositoryLink, Service, ServiceRuntime,
 };
 use super::url::{id_segment, query_string};
 use super::{Change, Client, Json, Method, RequestOptions};
+use crate::brand::BIN_NAME;
 use crate::error::{Error, Result};
 
 /// Applying migrations runs SQL before the answer comes back.
@@ -137,6 +138,17 @@ impl Client {
     /// What the environment runs of each service.
     pub fn environment_services(&self, environment_id: &str) -> Result<Json<Items<ServiceRuntime>>> {
         self.get(&env_path(environment_id, "/services")?)
+    }
+
+    /// What the project's own services keep from one version to the next. `404` where the project is an app.
+    pub fn disks(&self, environment_id: &str) -> Result<Json<Items<Disk>>> {
+        self.get(&env_path(environment_id, "/disks")?).map_err(|error| {
+            let hint = format!(
+                "`{BIN_NAME} apps show` lists the disks of a project that is an app, and `{BIN_NAME} apps backups` \
+                 their backups. Those of a project's own services need a server of 0.2.0 or newer."
+            );
+            error.with_hint_for("not_found", hint)
+        })
     }
 
     /// `200` changed, `202` held (token on production).

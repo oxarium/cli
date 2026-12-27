@@ -1,6 +1,6 @@
 //! The backups of an app's disks and of its database in the shared Postgres (`contract/app-backups.md`): one each night,
 //! one before each update, and one whenever somebody asks. A restore fills new ones while the app goes on, and restarts
-//! it with them. An add-on has the same.
+//! it with them. An add-on has the same, and so have the disks of a project's own services.
 
 use serde::Deserialize;
 use serde_json::json;
@@ -16,6 +16,8 @@ use crate::error::{Error, Result};
 pub enum Of {
     /// The app that a project was installed from.
     App { project_id: String },
+    /// The disks of a project's own services.
+    Services { project_id: String },
     /// `name`: its name in the project.
     Addon { id: String, name: String },
 }
@@ -23,7 +25,7 @@ pub enum Of {
 impl Of {
     fn path(&self, rest: &str) -> Result<String> {
         match self {
-            Self::App { project_id } => project_path(project_id, rest),
+            Self::App { project_id } | Self::Services { project_id } => project_path(project_id, rest),
             Self::Addon { id, .. } => addon_path(id, rest),
         }
     }
@@ -32,6 +34,7 @@ impl Of {
     fn none(&self, error: Error) -> Error {
         match self {
             Self::App { .. } => not_an_app(error),
+            Self::Services { .. } => error,
             Self::Addon { .. } => {
                 error.with_hint_for("not_found", "What a preview has is not backed up: it ends with the preview.")
             }

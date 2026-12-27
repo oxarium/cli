@@ -131,6 +131,9 @@ pub enum Command {
     /// Add-ons: Redis, MySQL and others of the app store, beside a project's own services
     #[command(visible_alias = "addon")]
     Addons(AddonsArgs),
+    /// The disks of a project's own services: what is there again after a deployment, and its backups
+    #[command(visible_alias = "disk")]
+    Disks(DisksArgs),
     /// Deployments of an environment
     #[command(subcommand, visible_alias = "deployment")]
     Deployments(DeploymentsCmd),
@@ -528,6 +531,24 @@ pub enum AddonsCmd {
         #[command(flatten)]
         wait: WaitArgs,
     },
+}
+
+#[derive(Debug, Args)]
+pub struct DisksArgs {
+    #[command(subcommand)]
+    pub cmd: Option<DisksCmd>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DisksCmd {
+    /// The disks of the environment, how much is on each, and whether a service still uses it [the default]
+    List,
+    /// The backups of the disks in production: one each night, and by hand
+    Backups,
+    /// Back up the disks now
+    Backup,
+    /// Bring a backup of the disks back, with the deployment that ran at that time. A database stays as it is
+    Restore(Box<AppsRestoreArgs>),
 }
 
 /// Whether every new preview gets one like it.
@@ -2469,6 +2490,20 @@ mod tests {
         assert_eq!(kind(&["deploy", "--compose", ".", "--build", "local"]), ErrorKind::ArgumentConflict);
         assert_eq!(kind(&["deploy", "--own-database", "db"]), ErrorKind::MissingRequiredArgument);
         assert!(parse(&["deploy", "--compose", ".", "--set", "A=b", "--own-database", "db", "--no-wait"]).is_ok());
+    }
+
+    #[test]
+    fn disk_commands() {
+        let disks = |args: &[&str]| match parse(args).unwrap().command {
+            Command::Disks(args) => args.cmd,
+            other => panic!("{other:?}"),
+        };
+        assert!(disks(&["disks"]).is_none() && matches!(disks(&["disk", "list"]), Some(DisksCmd::List)));
+        assert!(matches!(disks(&["disks", "backups"]), Some(DisksCmd::Backups)));
+        assert!(matches!(disks(&["disks", "backup"]), Some(DisksCmd::Backup)));
+        let restore = disks(&["disks", "restore", "b1", "--keep-version", "-y"]);
+        assert!(matches!(restore, Some(DisksCmd::Restore(args)) if args.keep_version && args.yes && !args.undo));
+        assert_eq!(parse(&["disks", "restore"]).unwrap_err().kind(), ErrorKind::MissingRequiredArgument);
     }
 
     #[test]

@@ -1,5 +1,5 @@
-//! What the commands and the MCP tools of an app's backups share, and of an add-on's: which backup somebody means,
-//! whether it can be brought back, and the words for all of it. They are the console's.
+//! What the commands and the MCP tools of an app's backups share, of an add-on's and of those of a project's own disks:
+//! which backup somebody means, whether it can be brought back, and the words for all of it. They are the console's.
 
 use crate::api::app_backups::{AppBackup, AppBackups, AppRestore, DisksProgress, Of, RestoreVersion};
 use crate::brand::BIN_NAME;
@@ -11,6 +11,7 @@ impl Of {
     pub fn word(&self) -> &'static str {
         match self {
             Self::App { .. } => "app",
+            Self::Services { .. } => "project",
             Self::Addon { .. } => "add-on",
         }
     }
@@ -20,10 +21,11 @@ impl Of {
         sentence.replace("{it}", self.word())
     }
 
-    /// `oxa apps backups`, or `oxa addons backups redis`.
+    /// `oxa apps backups`, `oxa disks backups`, or `oxa addons backups redis`.
     pub fn command(&self, what: &str) -> String {
         match self {
             Self::App { .. } => format!("{BIN_NAME} apps {what}"),
+            Self::Services { .. } => format!("{BIN_NAME} disks {what}"),
             Self::Addon { name, .. } => format!("{BIN_NAME} addons {what} {}", display(name)),
         }
     }
@@ -133,6 +135,9 @@ pub fn notes(of: &Of, backups: &AppBackups) -> Vec<String> {
     if backups.databases.iter().any(|database| !database.backed_up) {
         notes.push(of.say("The {it}'s database is not in them. It has backups of its own."));
     }
+    if matches!(of, Of::Services { .. }) && !backups.data.is_empty() {
+        notes.push(format!("A database of the project is not in them: `{BIN_NAME} db backups` lists its own."));
+    }
     notes.extend(backups.restore.as_ref().and_then(|restore| restore_text(of, restore)));
     if let Some(until) = &backups.undo_until {
         let what = of.say("What the {it} had before the last restore");
@@ -182,12 +187,16 @@ pub fn to_restore<'a>(of: &Of, backups: &'a AppBackups, id: &str) -> Result<&'a 
     Ok(backup)
 }
 
-/// What a restore that brings the databases of `coming` back does, when there is one in the shared Postgres.
+/// What a restore that brings the databases of `coming` back does, when there is one in the shared Postgres. That of a
+/// project's own disks never brings one.
 pub fn what_comes_back<'a>(
     of: &Of,
     backups: &AppBackups,
     coming: impl IntoIterator<Item = &'a String>,
 ) -> Option<String> {
+    if matches!(of, Of::Services { .. }) {
+        return Some("This brings back the disks. A database of the project stays as it is now.".to_owned());
+    }
     let coming: Vec<&String> = coming.into_iter().collect();
     let all = backups.databases.iter().map(|database| &database.service);
     let stay: Vec<&str> = all.filter(|service| !coming.contains(service)).map(String::as_str).collect();
@@ -335,6 +344,21 @@ mod tests {
         let mut two = db(true);
         two.as_array_mut().unwrap().push(json!({"service": "stats", "backed_up": true, "reason": null}));
         assert_eq!(said(two, saved), (Some(format!("{both} Not in it, and as it is now: stats.")), 2));
+    }
+
+    #[test]
+    fn the_disks_of_a_projects_own_services() {
+        let own = Of::Services { project_id: ID.to_owned() };
+        let database = "A database of the project is not in them: `oxa db backups` lists its own.";
+        assert_eq!(notes(&own, &page(json!({}))).last().unwrap(), database);
+        let nothing = page(json!({"reason": "no_disks", "data": [], "next_at": null}));
+        assert_eq!(notes(&own, &nothing), ["This project has nothing to back up."]);
+        assert_eq!(
+            what_comes_back(&own, &page(json!({})), []).unwrap(),
+            "This brings back the disks. A database of the project stays as it is now."
+        );
+        let refused = to_restore(&own, &nothing, "latest").unwrap_err().to_string();
+        assert_eq!(refused, "this project has no backup latest; `oxa disks backups` lists them by their ids");
     }
 
     #[test]

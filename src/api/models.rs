@@ -121,6 +121,13 @@ pub struct Environment {
     pub created_at: String,
 }
 
+impl Environment {
+    /// Every project has one. All others are previews.
+    pub fn is_production(&self) -> bool {
+        self.kind == "production"
+    }
+}
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct Variable {
     pub key: String,
@@ -648,6 +655,23 @@ pub struct CronRun {
     pub exit_code: Option<i64>,
     #[serde(default)]
     pub trigger: String,
+}
+
+/// A disk of one of the project's own services, also one that none uses any more.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Disk {
+    /// `<service>/<name>`, as in its backups.
+    pub name: String,
+    /// Its folder in the container that serves. `None`: none has it.
+    pub path: Option<String>,
+    /// `None` until its server has said it.
+    pub bytes_used: Option<u64>,
+    /// By what serves, or by the settings that the next deployment takes.
+    pub in_use: bool,
+    pub backed_up: bool,
+    /// Since when its server is gone, and what was on it.
+    pub lost_at: Option<String>,
 }
 
 /// What one environment runs of one service.

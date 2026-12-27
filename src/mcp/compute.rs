@@ -23,7 +23,7 @@ use crate::deploy::create::{self, Notice};
 use crate::deploy::migrations::{self, MigrationFile};
 use crate::deploy::needs::{self, Reader};
 use crate::deploy::progress::{self, Follow, Followed};
-use crate::deploy::{config, image};
+use crate::deploy::{config, disks, image};
 use crate::error::{Error, Exit, Result};
 
 /// Longest wait a tool call accepts; agents poll `deploy_status` after that.
@@ -411,13 +411,7 @@ impl Backend {
             (Some(_), Some(_)) => {
                 return Err(Error::invalid("pass either environment or preview_branch, not both"));
             }
-            (Some(_), None) => client
-                .environments(&project.id)?
-                .value
-                .data
-                .into_iter()
-                .find(|e| e.kind == "production")
-                .ok_or_else(|| Error::not_found("the project has no production environment"))?,
+            (Some(_), None) => self.resolver()?.production(&project)?,
             (None, Some(environment)) => self.resolver()?.environment(&project, Some(environment))?,
             (None, None) => return Err(Error::invalid("pass environment (or preview_branch)")),
         };
@@ -523,6 +517,19 @@ impl Backend {
     pub fn services_list(&self, args: &EnvArgs) -> Result<Value> {
         let (_, env) = self.target(args.project.as_deref(), &args.environment)?;
         Ok(self.client()?.environment_services(&env.id)?.raw)
+    }
+
+    pub fn disks_list(&self, args: &EnvArgs) -> Result<Value> {
+        let (_, env) = self.target(args.project.as_deref(), &args.environment)?;
+        let mut list = self.client()?.disks(&env.id)?;
+        let notes = match list.value.data.as_slice() {
+            [] => vec![disks::none_text(&env.name)],
+            all => disks::notes(all, env.is_production(), Reader::Agent),
+        };
+        if let Some(object) = list.raw.as_object_mut() {
+            object.insert("notes".to_owned(), json!(notes));
+        }
+        Ok(list.raw)
     }
 
     pub fn services_update(&self, args: &ServicesUpdateArgs) -> Result<Value> {

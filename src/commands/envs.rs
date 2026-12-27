@@ -48,7 +48,7 @@ pub fn run(ctx: &Ctx, cmd: EnvsCmd) -> Result<Exit> {
                     .value
                     .data
                     .into_iter()
-                    .find(|e| e.kind != "production" && e.git_branch.as_deref() == Some(branch.as_str()))
+                    .find(|e| !e.is_production() && e.git_branch.as_deref() == Some(branch.as_str()))
                     .ok_or_else(|| Error::not_found(format!("no preview environment for the branch {branch:?}")))?,
                 (None, None) => return Err(Error::usage("pass an environment or --branch")),
             };

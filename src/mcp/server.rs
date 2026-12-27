@@ -60,6 +60,8 @@ An app (apps_search) or a compose file installs as a project of its own: call ap
 summary. Ask the user for everything in `needs`; never make an answer up. How to sign in to a new app the \
 first time is shown only in the dashboard, on `app_page`. It is backed up every night and before each \
 update. apps_restore brings a backup back; tell the user first when the app's database is not in it. \
+What a service writes beside its code is gone with the next deployment, unless it lies on a disk (`disks` under the \
+service in oxarium.toml; disks_list shows them). \
 Redis, MySQL and the like go into a project that exists: addons_add, with the same questions as an app. Its services \
 find what they need in the variables that the add-on gives, also under the names that its code has for them, from \
 their next start on. \
@@ -435,7 +437,7 @@ impl Server {
 
     #[tool(
         name = "apps_backups",
-        description = "List the backups of an app, why none are made, the last restore and how long it can be undone.",
+        description = "List the backups of an app or a project's own disks, why none are made, and the last restore.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn apps_backups(&self, Parameters(args): Parameters<AppsBackupsArgs>) -> CallToolResult {
@@ -444,7 +446,7 @@ impl Server {
 
     #[tool(
         name = "apps_backup",
-        description = "Back up an app now, while it goes on. Waits for approval.",
+        description = "Back up an app, or a project's own disks, now, while it goes on. Waits for approval.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -458,7 +460,7 @@ impl Server {
 
     #[tool(
         name = "apps_restore",
-        description = "Restart an app from one of its backups, or undo the last restore (24 hours). Waits for approval.",
+        description = "Bring back a backup of an app or of a project's own disks, or undo that. Waits for approval.",
         annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = false, open_world_hint = false)
     )]
     async fn apps_restore(&self, Parameters(args): Parameters<AppsRestoreArgs>) -> CallToolResult {
@@ -472,6 +474,15 @@ impl Server {
     )]
     async fn services_list(&self, Parameters(args): Parameters<EnvArgs>) -> CallToolResult {
         self.call(move |b| b.services_list(&args)).await
+    }
+
+    #[tool(
+        name = "disks_list",
+        description = "List the disks of a project's own services: folder, size, whether they are used and backed up.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn disks_list(&self, Parameters(args): Parameters<EnvArgs>) -> CallToolResult {
+        self.call(move |b| b.disks_list(&args)).await
     }
 
     #[tool(
@@ -803,6 +814,7 @@ mod tests {
                 "deploy_promote",
                 "deploy_rollback",
                 "deploy_status",
+                "disks_list",
                 "domains_list",
                 "env_create_preview",
                 "env_delete",

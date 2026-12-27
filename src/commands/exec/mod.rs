@@ -47,7 +47,7 @@ pub fn run(ctx: &Ctx, args: ExecArgs) -> Result<Exit> {
     let session = ctx.session()?;
     let client = &session.client;
     let (project, environment) = deploy::target(ctx, &session)?;
-    let production = environment.kind == "production";
+    let production = environment.is_production();
     let service = service(client, &environment.id, args.service.as_deref())?;
     if production && args.command.is_empty() {
         return Err(only_in_the_console(client, &project.id, &environment, &service.service_name));

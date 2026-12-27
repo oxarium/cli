@@ -7,6 +7,7 @@
 //! - `migrations`: the `.sql` files sent with a deployment
 //! - `archive`: the `tar.zst` of the working tree for an upload deployment
 //! - `detect`: which builder a service directory needs (DP-03)
+//! - `disks`: what a project's own services keep from one version to the next
 //! - `docker`: `--build local` through the Docker CLI
 //! - `needs`: what the code needs beside itself, made or missing
 //! - `progress`: following a deployment, its plan and its exit code
@@ -17,6 +18,7 @@ pub mod archive;
 pub mod config;
 pub mod create;
 pub mod detect;
+pub mod disks;
 pub mod docker;
 pub mod image;
 pub mod migrations;

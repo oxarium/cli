@@ -102,6 +102,13 @@ impl<'a> Resolver<'a> {
             ))
         })
     }
+
+    /// The project's production environment, whatever is selected.
+    pub fn production(&self, project: &ProjectRef) -> Result<Environment> {
+        let environments = self.client.environments(&project.id)?.value.data;
+        let production = environments.into_iter().find(Environment::is_production);
+        production.ok_or_else(|| Error::not_found("the project has no production environment"))
+    }
 }
 
 /// The console's page where the owners and admins of a project's workspace decide about held changes. `None` when the
