@@ -830,7 +830,7 @@ pub struct DeploymentNeeds {
     pub build: Vec<String>,
 }
 
-/// A service that keeps its data in a file, without a disk.
+/// A service that keeps its data in a file beside its code.
 #[derive(Clone, Debug, Deserialize)]
 pub struct NeededDisk {
     pub service_name: String,
@@ -840,6 +840,12 @@ pub struct NeededDisk {
     /// What says where the file lies, name to value.
     #[serde(default)]
     pub variables: BTreeMap<String, String>,
+    /// The deployment has given the service the disk.
+    #[serde(default)]
+    pub made: bool,
+    /// The repository brings the file, and nothing in the code writes to it, as far as the build could see.
+    #[serde(default)]
+    pub only_read: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]

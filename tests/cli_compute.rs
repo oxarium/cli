@@ -717,7 +717,9 @@ fn mcp_deploys_the_linked_repository_and_says_what_it_is() {
 /// One that has made what nobody has to be asked for. Redis and two variables are left.
 fn needing(status: &str) -> Value {
     let needs = json!({
-        "made": ["APP_KEY", "DB_HOST"], "database": "made", "disks": [], "build": [],
+        "made": ["APP_KEY", "DB_HOST"], "database": "made", "build": [],
+        "disks": [{"service_name": "web", "path": "/data", "variables": {}, "made": true, "only_read": false},
+                  {"service_name": "api", "path": "/data", "variables": {}, "made": false, "only_read": true}],
         "addons": [{"slug": "redis", "variables": {"REDIS_HOST": "host"}}],
         "variables": [{"key": "MAIL_HOST", "example": "127.0.0.1"}, {"key": "STRIPE_KEY", "example": ""}]
     });
@@ -748,7 +750,7 @@ fn deploy_says_what_it_made_and_what_is_missing() {
     let sb = mock.sandbox();
     let out = sb.run(&with(&["deploy", "--from-git", "--wait", "--interval", "10ms"]), "");
     out.expect(0);
-    let made = "made       a PostgreSQL database, APP_KEY, DB_HOST";
+    let made = "made       a PostgreSQL database, a disk for web at /data, APP_KEY, DB_HOST";
     assert_eq!(out.stdout.matches(made).count(), 1, "{}", out.stdout);
     let missing: Vec<&str> = out.stdout.lines().filter(|line| line.starts_with("missing ")).collect();
     assert_eq!(missing.len(), 2, "{}", out.stdout);
@@ -759,8 +761,9 @@ fn deploy_says_what_it_made_and_what_is_missing() {
     // Somebody has added Redis since; and a failure may come from what is not set.
     let out = sb.run(&with(&["deployments", "show", DEPLOYMENT]), "");
     out.expect(0);
-    assert!(out.stdout.contains("a PostgreSQL database, APP_KEY, DB_HOST"), "{}", out.stdout);
+    assert!(out.stdout.contains("a PostgreSQL database, a disk for web at /data, APP_KEY, DB_HOST"), "{}", out.stdout);
     assert!(!out.stdout.contains("Redis") && out.stdout.contains("missing    STRIPE_KEY: "), "{}", out.stdout);
+    assert!(out.stdout.contains("read from the repository by api; "), "{}", out.stdout);
 
     // As the server says it, and nothing more is asked for.
     let out = sb.run(&with(&["--json", "deployments", "show", DEPLOYMENT]), "");
@@ -788,7 +791,7 @@ fn mcp_says_what_a_deployment_made_and_what_is_missing() {
         structured(&result).clone()
     };
     let first = status();
-    assert_eq!(first["made"], "a PostgreSQL database, APP_KEY, DB_HOST");
+    assert_eq!(first["made"], "a PostgreSQL database, a disk for web at /data, APP_KEY, DB_HOST");
     let missing: Vec<&str> = first["missing"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
     assert_eq!(missing.len(), 2, "{first}");
     assert!(missing[0].contains("addons_add with slug \"redis\""), "{missing:?}");

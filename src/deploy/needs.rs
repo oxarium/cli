@@ -3,6 +3,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde_json::json;
+
 use crate::api::Json;
 use crate::api::models::{Deployment, DeploymentNeeds, List, NeededAddon, NeededDisk, Variable};
 use crate::brand::{BIN_NAME, CONFIG_FILE};
@@ -21,14 +23,26 @@ pub enum Reader {
     Agent,
 }
 
-/// What the deployment made by itself: `a PostgreSQL database, APP_KEY`.
+/// What the deployment made by itself: `a PostgreSQL database, a disk for web at /data, APP_KEY`.
 pub fn made(d: &Deployment) -> Option<String> {
     let needs = d.needs.as_ref()?;
-    let mut made = names(needs.made.iter());
-    if needs.database.as_deref() == Some("made") {
-        made.insert(0, "a PostgreSQL database".to_owned());
-    }
+    let database = (needs.database.as_deref() == Some("made")).then(|| "a PostgreSQL database".to_owned());
+    let disks = needs.disks.iter().filter(|disk| disk.made).map(|disk| {
+        let at = disk.path.as_deref().map(|path| format!(" at {}", display(path))).unwrap_or_default();
+        format!("a disk for {}{at}", display(&disk.service_name))
+    });
+    let made: Vec<String> = database.into_iter().chain(disks).chain(names(needs.made.iter())).collect();
     (!made.is_empty()).then(|| made.join(", "))
+}
+
+/// Services that only read a file of their repository, as far as a build can see. Nothing is missing there, and on a
+/// disk the file's next version would not arrive. Said where somebody looks, because their code may write after all.
+pub fn only_read(d: &Deployment) -> Option<String> {
+    let disks = d.needs.as_ref()?.disks.iter().filter(|disk| disk.only_read && !disk.made);
+    let services: Vec<String> = disks.map(|disk| display(&disk.service_name)).collect();
+    (!services.is_empty()).then(|| {
+        format!("read from the repository by {}; only code that writes there needs a disk", services.join(", "))
+    })
 }
 
 /// What the code works with and does not have, a sentence for each. `variables` are those of the environment by now:
@@ -39,16 +53,17 @@ pub fn missing(
     variables: impl FnOnce() -> Result<Json<List<Variable>>>,
 ) -> Vec<String> {
     let Some(needs) = &d.needs else { return Vec::new() };
-    let mut lines: Vec<String> = needs.disks.iter().map(|disk| disk_text(disk, reader)).collect();
+    let disks: Vec<&NeededDisk> = needs.disks.iter().filter(|disk| !disk.made && !disk.only_read).collect();
+    let asks = disks.iter().any(|disk| !disk.variables.is_empty());
+    let asks = asks || !(needs.addons.is_empty() && needs.variables.is_empty());
+    // None: whoever asks may not read the names, and is told all that the deployment lists.
+    let there: Option<BTreeSet<String>> =
+        asks.then(variables).and_then(Result::ok).map(|list| list.value.data.into_iter().map(|one| one.key).collect());
+    let mut lines: Vec<String> = disks.into_iter().map(|disk| disk_text(disk, there.as_ref(), reader)).collect();
     if !needs.build.is_empty() {
         lines.push(build_text(d, needs));
     }
-    if needs.addons.is_empty() && needs.variables.is_empty() {
-        return lines;
-    }
-    // Who may not read the names is told what the deployment lists.
-    let there: BTreeSet<String> =
-        variables().map(|list| list.value.data.into_iter().map(|one| one.key).collect()).unwrap_or_default();
+    let there = there.unwrap_or_default();
     for addon in needs.addons.iter().filter(|addon| !leads_to(&addon.variables, &there)) {
         // It runs with the PostgreSQL that it has; whoever needs MySQL finds out when it fails.
         let instead = addon.slug == "mysql" && needs.database.is_some();
@@ -92,23 +107,36 @@ fn addon_text(addon: &NeededAddon, instead: bool, reader: Reader) -> String {
     }
 }
 
-fn disk_text(disk: &NeededDisk, reader: Reader) -> String {
+/// `there`: the names that the environment has by now, if they are known.
+fn disk_text(disk: &NeededDisk, there: Option<&BTreeSet<String>>, reader: Reader) -> String {
     let service = display(&disk.service_name);
-    let folder = disk.path.as_deref().map_or_else(|| "<its folder>".to_owned(), display);
+    let folder = json!(disk.path.as_deref().map_or_else(|| "<its folder>".to_owned(), display));
     let mut text = format!(
-        "a disk for {service}: it keeps data in a file beside its code, and the next deployment begins without that \
-         file. `disks = {{ data = \"{folder}\" }}` under [services.{service}] in {CONFIG_FILE} keeps it"
+        "a disk for {service}: it keeps data in a file beside its code, and every deployment begins without that \
+         file. `disks = {{ data = {folder} }}` under [services.{service}] in {CONFIG_FILE} keeps what it writes from \
+         the next one on"
     );
-    for (name, value) in &disk.variables {
+    // The next deployment sets those that nobody has set. The others lead somewhere else.
+    for (name, value) in disk.variables.iter().filter(|(name, _)| there.is_none_or(|there| there.contains(*name))) {
         let (name, value) = (display(name), display(value));
         text.push_str(&match reader {
-            Reader::Person => format!(", with `{BIN_NAME} vars set {name} --value {value}`"),
+            Reader::Person => format!(", with `{BIN_NAME} vars set {name} --value {}`", word(&value)),
             Reader::Agent => format!(", with the variable {name} set to {value} (envvar_set)"),
         });
     }
     match reader {
         Reader::Person => text,
         Reader::Agent => text + ". Tell the user: the data is lost otherwise.",
+    }
+}
+
+/// One word of a command that somebody copies into their shell, whatever a repository has put into it.
+fn word(text: &str) -> String {
+    let is_plain = |c: char| c.is_ascii_alphanumeric() || "/._:-".contains(c);
+    if !text.is_empty() && text.chars().all(is_plain) {
+        text.to_owned()
+    } else {
+        format!("'{}'", text.replace('\'', r"'\''"))
     }
 }
 
@@ -187,6 +215,30 @@ mod tests {
         assert_eq!(made(&deployment("migrating", all)).as_deref(), Some("a PostgreSQL database, APP_KEY, DB_HOST"));
         let names = needs(json!({"database": "there", "made": ["REDIS_HOST"]}));
         assert_eq!(made(&deployment("ready", names)).as_deref(), Some("REDIS_HOST"));
+        // The first deployment of a service gives it the disk for its file, and the variable that leads there.
+        let disks = json!([{"service_name": "web", "path": "/data", "variables": {"DB_FILE": "/data/app.db"},
+                            "made": true, "only_read": false}]);
+        let d = deployment("ready", needs(json!({"database": "made", "made": ["DB_FILE"], "disks": disks})));
+        assert_eq!(made(&d).as_deref(), Some("a PostgreSQL database, a disk for web at /data, DB_FILE"));
+        assert!(missing(&d, Reader::Person, || panic!("nothing to look up")).is_empty());
+        assert_eq!(only_read(&d), None);
+    }
+
+    /// The repository brings the file, and its next version comes with the next deployment: no warning.
+    #[test]
+    fn a_file_that_is_only_read_needs_nothing() {
+        let read = |service: &str| {
+            json!({"service_name": service, "path": "/data", "variables": {"DB_FILE": "/data/words.db"},
+                   "made": false, "only_read": true})
+        };
+        let d = deployment("ready", needs(json!({"disks": [read("web"), read("api")]})));
+        for reader in [Reader::Person, Reader::Agent] {
+            assert!(missing(&d, reader, || panic!("nothing to look up")).is_empty());
+        }
+        assert_eq!(made(&d), None);
+        let said = "read from the repository by web, api; only code that writes there needs a disk";
+        assert_eq!(only_read(&d).as_deref(), Some(said));
+        assert_eq!(only_read(&deployment("ready", Value::Null)), None);
     }
 
     #[test]
@@ -241,18 +293,36 @@ mod tests {
         let d = deployment("ready", needs(json!({"disks": disks, "addons": redis()})));
         let lines = asked(&d, Reader::Person, &[]);
         assert_eq!(lines.len(), 3);
-        assert_eq!(
-            lines[0],
-            "a disk for web: it keeps data in a file beside its code, and the next deployment begins without that \
-             file. `disks = { data = \"/data\" }` under [services.web] in oxarium.toml keeps it, with \
-             `oxa vars set SQLITE_FILE --value /data/app.db`"
-        );
-        assert!(
-            lines[1].ends_with("`disks = { data = \"<its folder>\" }` under [services.api] in oxarium.toml keeps it")
-        );
+        let line = "a disk for web: it keeps data in a file beside its code, and every deployment begins without that \
+                    file. `disks = { data = \"/data\" }` under [services.web] in oxarium.toml keeps what it writes \
+                    from the next one on";
+        assert_eq!(lines[0], line, "the next deployment sets the variable");
+        let folder = "`disks = { data = \"<its folder>\" }` under [services.api] in oxarium.toml keeps what it writes";
+        assert!(lines[1].contains(folder), "{lines:?}");
         assert!(lines[2].starts_with("Redis"), "{lines:?}");
-        let agent = asked(&d, Reader::Agent, &[]).remove(0);
+
+        // Somebody has set the variable: only they change it. The same for whoever may not see that.
+        let leads_there = format!("{line}, with `oxa vars set SQLITE_FILE --value /data/app.db`");
+        assert_eq!(asked(&d, Reader::Person, &["SQLITE_FILE"])[0], leads_there);
+        assert_eq!(missing(&d, Reader::Person, || Err(Error::invalid("no scope")))[0], leads_there);
+        let agent = asked(&d, Reader::Agent, &["SQLITE_FILE"]).remove(0);
         assert!(agent.contains("the variable SQLITE_FILE set to /data/app.db (envvar_set). Tell the user"), "{agent}");
+    }
+
+    /// Somebody copies the command, and the value is a repository's.
+    #[test]
+    fn a_value_is_one_word_of_the_command() {
+        for (value, said) in [
+            ("file:/data/app.db", "file:/data/app.db"),
+            ("file:/data/app.db?mode=rwc", "'file:/data/app.db?mode=rwc'"),
+            ("/data/$(id)/a b", "'/data/$(id)/a b'"),
+            ("/data/'; id #", r"'/data/'\''; id #'"),
+            ("", "''"),
+        ] {
+            let disk = json!([{"service_name": "web", "path": "/data", "variables": {"DB": value}}]);
+            let line = asked(&deployment("ready", needs(json!({"disks": disk}))), Reader::Person, &["DB"]).remove(0);
+            assert!(line.ends_with(&format!(", with `oxa vars set DB --value {said}`")), "{line}");
+        }
     }
 
     #[test]
@@ -271,12 +341,16 @@ mod tests {
             "failed",
             needs(json!({"made": [bad], "build": [bad], "variables": [{"key": bad, "example": bad}],
                          "addons": [{"slug": bad, "variables": {bad: "host"}}],
-                         "disks": [{"service_name": bad, "path": bad, "variables": {bad: bad}}]})),
+                         "disks": [{"service_name": bad, "path": bad, "variables": {bad: bad}},
+                                   {"service_name": bad, "path": bad, "made": true},
+                                   {"service_name": bad, "path": bad, "only_read": true}]})),
         );
+        let said = [made(&d), only_read(&d)].map(Option::unwrap);
         for reader in [Reader::Person, Reader::Agent] {
-            let lines = asked(&d, reader, &[]);
+            // Nobody knows which of them are set: all of it is said.
+            let lines = missing(&d, reader, || Err(Error::invalid("no scope")));
             assert_eq!(lines.len(), 4);
-            assert!(lines.iter().chain(&made(&d)).all(|line| !line.contains('\u{1b}')), "{lines:?}");
+            assert!(lines.iter().chain(&said).all(|line| !line.contains('\u{1b}')), "{lines:?}");
         }
     }
 

@@ -221,6 +221,7 @@ pub fn deployment_fields(d: &Deployment) -> Vec<(&'static str, String)> {
     fields.extend(d.addon.iter().map(|addon| ("Of the add-on", addon.name.clone())));
     fields.extend(progress::addons_text(d).map(|text| ("Add-ons", text)));
     fields.extend(needs::made(d).map(|text| ("Made", text)));
+    fields.extend(needs::only_read(d).map(|text| ("Files", text)));
     let source = match (&d.source.reuse, d.source.kind.as_str()) {
         (Some(reuse), _) => format!("{} ({reuse})", d.source.kind),
         (None, kind) => kind.to_owned(),
