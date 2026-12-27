@@ -1,5 +1,7 @@
 //! `addons`: Redis, MySQL and whatever else the app store has for a project beside its own services.
 
+use std::collections::BTreeMap;
+
 use super::apps::{follow, look, unused_note};
 use super::deploy::{label, target};
 use super::{Ctx, Session, app_backups};
@@ -10,7 +12,7 @@ use crate::api::{Change, Client, Json};
 use crate::apps::source::{Asked, pairs};
 use crate::apps::{self, addons, backups};
 use crate::brand::BIN_NAME;
-use crate::cli::{AddonsAddArgs, AddonsArgs, AddonsCmd, AddonsSetArgs, AddonsUpdateArgs, WaitArgs};
+use crate::cli::{AddonsAddArgs, AddonsArgs, AddonsCmd, AddonsSetArgs, AddonsUpdateArgs, PartArgs, WaitArgs};
 use crate::deploy::is_service_name;
 use crate::error::{Error, Exit, Result};
 use crate::prompt;
@@ -22,7 +24,7 @@ pub fn run(ctx: &Ctx, args: AddonsArgs) -> Result<Exit> {
         AddonsCmd::Add(args) => add(ctx, &args),
         AddonsCmd::Show { name } => show(ctx, &name),
         AddonsCmd::Set(args) => set(ctx, &args),
-        AddonsCmd::Rename { name, variables } => rename(ctx, &name, &variables),
+        AddonsCmd::Rename { name, variables, parts } => rename(ctx, &name, &variables, &parts),
         AddonsCmd::Backups { name } => with_backups(ctx, &name, app_backups::list),
         AddonsCmd::Backup { name } => with_backups(ctx, &name, app_backups::back_up),
         AddonsCmd::Restore { name, args } => {
@@ -39,6 +41,12 @@ fn one(ctx: &Ctx, session: &Session, name: &str, removed: bool) -> Result<(Json<
     let (project, env) = target(ctx, session)?;
     let addon = addons::find(session.client.addons(&env.id)?, name, removed)?;
     Ok((addon, display(&label(&project, &env))))
+}
+
+/// The project's own names as they were said. `None`: nothing was.
+fn said(args: &PartArgs) -> Result<Option<BTreeMap<String, String>>> {
+    let names = addons::parts("--part", &args.part)?;
+    Ok((args.no_parts || !names.is_empty()).then_some(names))
 }
 
 fn backed_up(addon: &Addon) -> Of {
@@ -94,6 +102,7 @@ fn add(ctx: &Ctx, args: &AddonsAddArgs) -> Result<Exit> {
     let wish = AddonWish {
         name: args.name.clone(),
         variables: addons::names("--var", &args.var)?,
+        names: said(&args.parts)?,
         previews: args.previews.map(|previews| previews.as_str().to_owned()),
     };
     let mut asked = Asked::app(&args.app);
@@ -139,7 +148,7 @@ fn starts(ctx: &Ctx, client: &Client, addon: &Json<Addon>, wait: &WaitArgs) -> R
     };
     let exit = follow(ctx, client, &newest.id, &addon.raw, wait)?;
     if exit == Exit::Ok && !ctx.out.is_json() {
-        ctx.out.note(&addons::from_the_next_start(&addon.value.variables));
+        ctx.out.note(&addons::from_the_next_start(&addon.value));
     }
     Ok(exit)
 }
@@ -168,11 +177,11 @@ fn set(ctx: &Ctx, args: &AddonsSetArgs) -> Result<Exit> {
     follow(ctx, &session.client, &deployment, &changed.raw, &args.wait)
 }
 
-fn rename(ctx: &Ctx, name: &str, variables: &[String]) -> Result<Exit> {
-    let wished = addons::names("addons rename", variables)?;
+fn rename(ctx: &Ctx, name: &str, variables: &[String], parts: &PartArgs) -> Result<Exit> {
+    let (wished, names) = (addons::names("addons rename", variables)?, said(parts)?);
     let session = ctx.session()?;
     let (addon, place) = one(ctx, &session, name, false)?;
-    let wish = AddonWish { variables: addons::renamed(&addon.value, wished)?, ..AddonWish::default() };
+    let wish = addons::renamed(&addon.value, wished, names)?;
     let asked = Asked::installed();
     let changed = session
         .client
@@ -181,10 +190,10 @@ fn rename(ctx: &Ctx, name: &str, variables: &[String]) -> Result<Exit> {
     let Some(changed) = applied(ctx, changed) else { return Ok(Exit::HeldForApproval) };
     ctx.show(&changed, |addon| {
         ctx.out.success(&format!("Renamed what {} gives in {place}", display(&addon.name)));
-        for variable in &addon.variables {
-            ctx.out.line(&addons::given_line(variable));
+        for line in addons::given_lines(&addon.variables, &addon.names) {
+            ctx.out.line(&line);
         }
-        ctx.out.note(&addons::from_the_next_start(&addon.variables));
+        ctx.out.note(&addons::from_the_next_start(addon));
     });
     Ok(Exit::Ok)
 }
@@ -223,7 +232,7 @@ fn remove(ctx: &Ctx, name: &str, yes: bool) -> Result<Exit> {
     let addon = addon.value;
     let shown = display(&addon.name);
     if !yes {
-        let gives = addons::keys_text(&addon.variables);
+        let gives = addons::keys_text(&addon);
         let typed = prompt::line(&format!(
             "This stops {shown} in {place} and takes {gives} away at once. Its disks are deleted a day later. Type its \
              name to confirm: "

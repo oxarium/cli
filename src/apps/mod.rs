@@ -84,7 +84,7 @@ pub fn plan_lines(check: &AppCheck, file: &str) -> Vec<String> {
         };
         lines.push(format!("service    {}  {} ({what})", display(&service.compose_name), display(&service.image)));
     }
-    lines.extend(check.gives.iter().map(addons::given_line));
+    lines.extend(addons::given_lines(&check.gives, &check.names));
     lines.extend(check.databases.iter().map(|db| format!("database   {}", display(&database_text(db)))));
     for volume in &check.volumes {
         lines.push(format!("disk       {}  {}", display(&volume.name), display(&volume.services.join(", "))));
@@ -282,19 +282,21 @@ pub fn refusal_lines(error: &Error, file: &str) -> Vec<String> {
     let findings: Vec<Finding> = serde_json::from_value(findings).unwrap_or_default();
     let mut lines: Vec<String> = findings.iter().map(|finding| finding_line(finding, file)).collect();
     for error in &api.problem.errors {
-        if let Some(name) = error.field.strip_prefix("variables.").map(display) {
-            lines.push(match error.code.as_str() {
-                "taken" => format!("{name}: another variable of the environment has this name"),
-                "unknown" => format!("{name}: it gives no such variable"),
-                _ => format!("{name}: a variable cannot have this name"),
-            });
-        }
-        let Some(name) = error.field.strip_prefix("values.").map(display) else { continue };
-        lines.push(match error.code.as_str() {
-            "required" => format!("{name} needs an answer: --set {name}=…"),
-            "unknown" => format!("{name}: the compose file has no such name"),
-            "not_allowed" => format!("{name} is set already, and this does not change it"),
-            _ => format!("{name}: the answer has not the form that is asked for"),
+        let Some((of, name)) = error.field.split_once('.') else { continue };
+        let name = display(name);
+        lines.push(match (of, error.code.as_str()) {
+            ("variables" | "names", "taken") => format!("{name}: another variable of the environment has this name"),
+            ("variables", "unknown") => format!("{name}: it gives no such variable"),
+            ("names", "unknown") => format!("{name}: its address has no such part"),
+            ("names", "invalid_value") => {
+                format!("{name}: a part is host, port, user, password, name, url, direct_url or type:WORD")
+            }
+            ("variables" | "names", _) => format!("{name}: a variable cannot have this name"),
+            ("values", "required") => format!("{name} needs an answer: --set {name}=…"),
+            ("values", "unknown") => format!("{name}: the compose file has no such name"),
+            ("values", "not_allowed") => format!("{name} is set already, and this does not change it"),
+            ("values", _) => format!("{name}: the answer has not the form that is asked for"),
+            _ => continue,
         });
     }
     lines

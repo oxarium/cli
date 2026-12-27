@@ -483,13 +483,15 @@ pub enum AddonsCmd {
     },
     /// Change its settings (that restarts it, and nothing else), or whether previews get one
     Set(AddonsSetArgs),
-    /// Give its variables other names in the project
+    /// Give its variables other names in the project, or parts of its address the names that the code has for them
     Rename {
         /// Its name in the project
         name: String,
         /// The variable and what it shall be called, such as REDIS_URL=CACHE_URL
-        #[arg(required = true, value_name = "VARIABLE=NAME")]
+        #[arg(required_unless_present_any = ["part", "no_parts"], value_name = "VARIABLE=NAME")]
         variables: Vec<String>,
+        #[command(flatten)]
+        parts: PartArgs,
     },
     /// Its backups: each night, before every update, and by hand
     Backups {
@@ -546,6 +548,19 @@ impl AddonPreviews {
     }
 }
 
+/// The names that a project has for parts of an add-on's address.
+#[derive(Debug, Args)]
+pub struct PartArgs {
+    /// A name that the project's code has for a part of its address, such as CACHE_HOST=host (host, port, user,
+    /// password, name, url, direct_url or type:WORD). Say all of them, one option for each [default: a new add-on has
+    /// those that the code of the newest deployment reads]
+    #[arg(long, value_name = "NAME=PART")]
+    pub part: Vec<String>,
+    /// No such names, whatever the code reads
+    #[arg(long, conflicts_with = "part")]
+    pub no_parts: bool,
+}
+
 #[derive(Debug, Args)]
 pub struct AddonsAddArgs {
     /// What to add, as `apps` lists it, such as redis
@@ -559,6 +574,8 @@ pub struct AddonsAddArgs {
     /// Another name for one of its variables, such as REDIS_URL=CACHE_URL
     #[arg(long, value_name = "VARIABLE=NAME")]
     pub var: Vec<String>,
+    #[command(flatten)]
+    pub parts: PartArgs,
     /// What a new preview gets [default: own]
     #[arg(long, value_enum, value_name = "WHICH")]
     pub previews: Option<AddonPreviews>,

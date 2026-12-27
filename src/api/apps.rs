@@ -146,6 +146,18 @@ pub struct GivenVariable {
     pub text: String,
 }
 
+/// A name that the project has for a part of the address of what was added to it: a variable beside those of the
+/// catalogue.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct OwnName {
+    pub key: String,
+    /// `host`, `password`, `type:mysql` and the like.
+    pub part: String,
+    /// Its value, with dots for every password in it.
+    pub text: String,
+}
+
 /// What an install would create, or adding something to a project.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
@@ -153,6 +165,7 @@ pub struct AppCheck {
     /// What it would be called in the project that it is added to. Empty: it is an app of its own.
     pub name: String,
     pub gives: Vec<GivenVariable>,
+    pub names: Vec<OwnName>,
     pub services: Vec<CheckedService>,
     pub volumes: Vec<CheckedVolume>,
     pub databases: Vec<AppDatabase>,

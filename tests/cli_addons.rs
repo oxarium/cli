@@ -33,7 +33,7 @@ fn addon(more: Value) -> Value {
     let one = json!({
         "id": ADDON, "project_id": PROJECT, "environment_id": ENV, "slug": "redis", "name": "redis", "title": "Redis",
         "logo_url": "/v1/apps/redis/logo?v=9c41d7e0a2b6", "revision": "3f2a", "update": null,
-        "variables": gives("REDIS_URL"), "previews": "own", "questions": [memory()],
+        "variables": gives("REDIS_URL"), "names": [], "previews": "own", "questions": [memory()],
         "services": [{"service_id": "s", "service_name": "redis", "compose_name": "redis"}],
         "volumes": [{"id": "v", "name": "data", "service_names": ["redis"], "bytes_used": 12_582_912}],
         "memory_mb": 20, "deployment_id": OLDER, "latest_deployment": null, "added_at": "2026-12-27T08:00:00Z",
@@ -48,7 +48,7 @@ fn newest() -> Value {
 }
 
 fn gone() -> Value {
-    addon(json!({"id": GONE, "deployment_id": null, "variables": [], "questions": [], "services": [],
+    addon(json!({"id": GONE, "deployment_id": null, "variables": [], "names": [], "questions": [], "services": [],
                  "removed_at": "2026-12-27T09:00:00Z", "purge_at": "2026-12-28T09:00:00Z"}))
 }
 
@@ -82,7 +82,7 @@ fn redis(more: Value) -> Reply {
 
 fn check(more: Value) -> Reply {
     ok(merged(
-        json!({"name": "redis-2", "gives": gives("REDIS_2_REDIS_URL"),
+        json!({"name": "redis-2", "gives": gives("REDIS_2_REDIS_URL"), "names": [],
                "services": [{"name": "redis-2", "compose_name": "redis", "kind": "worker",
                              "image": "redis:8.12.2-alpine", "job": false, "waits_for": []}],
                "volumes": [{"name": "data", "services": ["redis"]}], "databases": [], "web": [], "web_choices": [],
@@ -210,6 +210,102 @@ fn adding_says_what_it_gives_first() {
         ]
     );
     assert_eq!(mock.requests()[3].header("x-change-reason"), Some("a cache"));
+}
+
+/// Two names that a project has for parts of the address.
+fn own(host: &str) -> Value {
+    json!({"names": [{"key": host, "part": "host", "text": "redis"},
+                     {"key": "CACHE_PASSWORD", "part": "password", "text": "••••••••"}]})
+}
+
+#[test]
+fn the_names_that_the_code_has_for_it() {
+    let refused = json!({"type": "about:blank", "title": "Unprocessable Entity", "status": 422,
+                         "code": "validation_failed", "errors": [
+        {"field": "names.PORT", "code": "taken"}, {"field": "names.DB", "code": "unknown"},
+        {"field": "names.CACHE_HOST", "code": "invalid_value"}]});
+    let there = || list(json!([addon(own("CACHE_HOST"))]));
+    let replies = vec![
+        // Nobody has to say them: the server finds them in the code.
+        ok(environments()),
+        redis(json!({})),
+        check(own("CACHE_HOST")),
+        created(addon(merged(newest(), own("CACHE_HOST")))),
+        deployment("releasing"),
+        ok(environments()),
+        redis(json!({})),
+        (422, vec![], refused.to_string()),
+        ok(environments()),
+        redis(json!({})),
+        check(json!({})),
+        ok(environments()),
+        there(),
+        ok(environments()),
+        there(),
+        ok(addon(own("KV_HOST"))),
+        ok(environments()),
+        there(),
+        ok(addon(json!({}))),
+        ok(environments()),
+        there(),
+    ];
+    let mock = Mock::start(replies);
+    let sb = mock.sandbox();
+    let out = run(&sb, &["addons", "add", "redis"]);
+    out.expect(0);
+    for want in ["gives      CACHE_HOST (its host)  redis\n", "gives      CACHE_PASSWORD (its password)  ••••••••\n"]
+    {
+        assert!(out.stdout.contains(want), "{want}: {}", out.stdout);
+    }
+    let next = "services have REDIS_URL, CACHE_HOST, CACHE_PASSWORD from their next start on";
+    assert!(out.stderr.contains(next), "{}", out.stderr);
+    let said = ["--part", "CACHE_HOST=hots", "--part", "PORT=port", "--part", "DB=name"];
+    let out = run(&sb, &[&["addons", "add", "redis"][..], &said].concat());
+    out.expect(5);
+    for want in [
+        "PORT: another variable of the environment has this name",
+        "DB: its address has no such part",
+        "CACHE_HOST: a part is host, port, user,",
+    ] {
+        assert!(out.stderr.contains(want), "{want}: {}", out.stderr);
+    }
+    run(&sb, &["addons", "add", "redis", "--no-parts", "--check"]).expect(0);
+
+    let out = run(&sb, &["addons", "show", "redis"]);
+    out.expect(0);
+    assert!(out.stdout.contains("CACHE_PASSWORD (its password)  ••••••••"), "{}", out.stdout);
+    let out = run(&sb, &["addons", "rename", "redis", "CACHE_HOST=KV_HOST", "REDIS_URL=KV_URL"]);
+    out.expect(0);
+    assert!(out.stdout.contains("gives      KV_HOST (its host)  redis"), "{}", out.stdout);
+    run(&sb, &["addons", "rename", "redis", "--no-parts"]).expect(0);
+    let out = run(&sb, &["addons", "rename", "redis", "CACHE_HOST=KV_HOST", "--part", "KV_HOST=host"]);
+    out.expect(5);
+    assert!(out.stderr.contains("CACHE_HOST is one of the project's own names"), "{}", out.stderr);
+    let bodies: Vec<Value> =
+        sent(&mock).into_iter().filter(|(line, _)| !line.starts_with("GET")).map(|(_, body)| body).collect();
+    let names = json!({"CACHE_HOST": "hots", "PORT": "port", "DB": "name"});
+    assert_eq!(
+        bodies,
+        [
+            json!({"slug": "redis"}),
+            json!({"slug": "redis"}),
+            json!({"slug": "redis", "names": names}),
+            json!({"slug": "redis", "names": {}}),
+            json!({"variables": {"REDIS_URL": "KV_URL"},
+                   "names": {"KV_HOST": "host", "CACHE_PASSWORD": "password"}}),
+            json!({"names": {}}),
+        ]
+    );
+    // Not even looked for.
+    let before = mock.requests().len();
+    for args in [
+        vec!["addons", "rename", "redis"],
+        vec!["addons", "rename", "redis", "--part", "CACHE_HOST"],
+        vec!["addons", "add", "redis", "--no-parts", "--part", "CACHE_HOST=host"],
+    ] {
+        run(&sb, &args).expect(2);
+    }
+    assert_eq!(mock.requests().len(), before);
 }
 
 #[test]
@@ -565,7 +661,7 @@ fn an_agent_adds_one() {
     assert_eq!((&open["status"], &open["needs"][0]["name"]), (&json!("needs_answers"), &json!("LICENCE")));
 
     let wish = json!({"name": "cache", "env_file": ".env", "variables": {"REDIS_URL": "CACHE_URL"},
-                      "previews": "none", "reason": "a cache"});
+                      "names": {"CACHE_HOST": "host"}, "previews": "none", "reason": "a cache"});
     let waits = client.call("addons_add", here(wish));
     let waits = structured(&waits);
     assert_eq!((&waits["status"], &waits["approval_id"]), (&json!("held_for_approval"), &json!(APPROVAL)));
@@ -579,7 +675,8 @@ fn an_agent_adds_one() {
     assert!(!transcript.contains("hunter2"));
 
     let wished = json!({"slug": "redis", "name": "cache", "values": {"LICENCE": "hunter2"},
-                        "variables": {"REDIS_URL": "CACHE_URL"}, "previews": "none"});
+                        "variables": {"REDIS_URL": "CACHE_URL"}, "names": {"CACHE_HOST": "host"},
+                        "previews": "none"});
     let posts: Vec<Value> =
         sent(&mock).into_iter().filter(|(line, _)| line == "POST /addons").map(|(_, body)| body).collect();
     assert_eq!(posts[1..], [wished, json!({"slug": "redis", "values": {"MEMORY": "1gb"}})]);
@@ -604,6 +701,9 @@ fn an_agent_looks_after_them() {
         ok(addon(json!({"variables": gives("CACHE_URL")}))),
         ok(environments()),
         there(),
+        ok(addon(own("CACHE_HOST"))),
+        ok(environments()),
+        there(),
         ok(addon(newest())),
         deployment("releasing"),
     ];
@@ -624,6 +724,9 @@ fn an_agent_looks_after_them() {
     let renamed = client.call("addons_update", one(json!({"variables": {"REDIS_URL": "CACHE_URL"}})));
     let renamed = structured(&renamed);
     assert_eq!((&renamed["applied"], &renamed["message"]), (&json!(true), &json!("Nothing restarts.")));
+    let own = json!({"CACHE_HOST": "host", "CACHE_PASSWORD": "password"});
+    let named = client.call("addons_update", one(json!({ "names": own })));
+    assert_eq!(structured(&named)["addon"]["names"][0]["text"], "redis");
     let changed = client.call("addons_update", one(json!({"values": {"MEMORY": "1gb"}})));
     let changed = structured(&changed);
     assert_eq!((&changed["status"], &changed["addon"]["name"]), (&json!("in_progress"), &json!("redis")));
@@ -637,6 +740,7 @@ fn an_agent_looks_after_them() {
         [
             ("POST /v1/addons/A/update".to_owned(), json!({"without_backup": true})),
             ("PATCH /v1/addons/A".to_owned(), json!({"variables": {"REDIS_URL": "CACHE_URL"}})),
+            ("PATCH /v1/addons/A".to_owned(), json!({ "names": own })),
             ("PATCH /v1/addons/A".to_owned(), json!({"values": {"MEMORY": "1gb"}})),
         ]
     );

@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use crate::api::Json;
-use crate::api::addons::Addon;
-use crate::api::apps::{App, GivenVariable, Question};
+use crate::api::addons::{Addon, AddonWish};
+use crate::api::apps::{App, GivenVariable, OwnName, Question};
 use crate::api::models::Items;
 use crate::api::url::{KEY_RULE, is_valid_key};
 use crate::brand::BIN_NAME;
@@ -33,37 +33,65 @@ pub fn find(list: Json<Items<Addon>>, name: &str, removed: bool) -> Result<Json<
     Ok(Json { value, raw })
 }
 
-/// Other names for variables: `REDIS_URL=CACHE_URL`, as `argument` takes them.
-pub fn names(argument: &str, arguments: &[String]) -> Result<BTreeMap<String, String>> {
+/// The name of a variable, and what `fits` beside it, as `argument` takes them.
+fn pairs(
+    argument: &str,
+    form: &str,
+    arguments: &[String],
+    fits: impl Fn(&str) -> bool,
+) -> Result<BTreeMap<String, String>> {
     let pair = |(n, text): (usize, &String)| {
-        let pair = text.split_once('=').map(|(variable, name)| (variable.trim(), name.trim()));
-        match pair.filter(|(variable, name)| is_valid_key(variable) && is_valid_key(name)) {
-            Some((variable, name)) => Ok((variable.to_owned(), name.to_owned())),
-            None => Err(Error::usage(format!(
-                "{argument} takes VARIABLE=NAME, such as REDIS_URL=CACHE_URL, and number {} is none: {KEY_RULE}",
-                n + 1
-            ))),
+        let pair = text.split_once('=').map(|(variable, other)| (variable.trim(), other.trim()));
+        match pair.filter(|(variable, other)| is_valid_key(variable) && fits(other)) {
+            Some((variable, other)) => Ok((variable.to_owned(), other.to_owned())),
+            None => Err(Error::usage(format!("{argument} takes {form}, and number {} is none: {KEY_RULE}", n + 1))),
         }
     };
     arguments.iter().enumerate().map(pair).collect()
 }
 
-/// The names of the catalogue in the place of those that its variables have in this project: somebody who renames one
-/// reads both of them.
-pub fn renamed(addon: &Addon, wished: BTreeMap<String, String>) -> Result<BTreeMap<String, String>> {
-    let of = |(said, name): (String, String)| {
+/// Other names for variables: `REDIS_URL=CACHE_URL`.
+pub fn names(argument: &str, arguments: &[String]) -> Result<BTreeMap<String, String>> {
+    pairs(argument, "VARIABLE=NAME, such as REDIS_URL=CACHE_URL", arguments, is_valid_key)
+}
+
+/// Names of the project's own for parts of the address: `CACHE_HOST=host`. Which parts there are is said by the server.
+pub fn parts(argument: &str, arguments: &[String]) -> Result<BTreeMap<String, String>> {
+    let word = |part: &str| !part.is_empty() && !part.contains(char::is_whitespace);
+    pairs(argument, "NAME=PART, such as CACHE_HOST=host", arguments, word)
+}
+
+/// Other names for what it gives, by the name in the catalogue or by the one that somebody reads in this project.
+/// `names`: all of the project's own, when they were said.
+pub fn renamed(
+    addon: &Addon,
+    wished: BTreeMap<String, String>,
+    names: Option<BTreeMap<String, String>>,
+) -> Result<AddonWish> {
+    let mut wish = AddonWish { names, ..AddonWish::default() };
+    let mut own = BTreeMap::new();
+    for (said, name) in wished {
         let variables = || addon.variables.iter();
         let known = variables().find(|v| v.name == said).or_else(|| variables().find(|v| v.key == said));
-        match known {
-            Some(variable) => Ok((variable.name.clone(), name)),
-            None => Err(Error::invalid(format!(
-                "{} gives no variable {said}, only {}",
-                display(&addon.name),
-                keys_text(&addon.variables)
-            ))),
+        if let Some(variable) = known {
+            wish.variables.insert(variable.name.clone(), name);
+        } else if !addon.names.iter().any(|one| one.key == said) {
+            let (called, gives) = (display(&addon.name), keys_text(addon));
+            return Err(Error::invalid(format!("{called} gives no variable {said}, only {gives}")));
+        } else if wish.names.is_some() {
+            return Err(Error::invalid(format!(
+                "{said} is one of the project's own names, and all of those were said: name it there"
+            )));
+        } else {
+            own.insert(said, name);
         }
-    };
-    wished.into_iter().map(of).collect()
+    }
+    if !own.is_empty() {
+        // The server takes all of them at once.
+        let names = addon.names.iter().map(|one| (own.get(&one.key).unwrap_or(&one.key).clone(), one.part.clone()));
+        wish.names = Some(names.collect());
+    }
+    Ok(wish)
 }
 
 /// Whether an app of the catalogue can be a project of its own. What has no page of its own is there for others.
@@ -88,9 +116,10 @@ pub fn addable(app: &App) -> Result<()> {
     )))
 }
 
-/// `REDIS_URL, REDIS_HOST`.
-pub fn keys_text(variables: &[GivenVariable]) -> String {
-    display(&variables.iter().map(|variable| variable.key.as_str()).collect::<Vec<_>>().join(", "))
+/// Every variable that the project has from it: `REDIS_URL, CACHE_HOST`.
+pub fn keys_text(addon: &Addon) -> String {
+    let variables = addon.variables.iter().map(|variable| variable.key.as_str());
+    display(&variables.chain(addon.names.iter().map(|name| name.key.as_str())).collect::<Vec<_>>().join(", "))
 }
 
 /// `REDIS_URL  redis://default:••••••••@redis:6379`.
@@ -99,16 +128,24 @@ fn given_text(variable: &GivenVariable) -> String {
     display(&format!("{}{of}  {}", variable.key, variable.text))
 }
 
-pub fn given_line(variable: &GivenVariable) -> String {
-    format!("gives      {}", given_text(variable))
+/// `CACHE_HOST (its host)  redis`.
+fn own_text(name: &OwnName) -> String {
+    let part = name.part.split(':').next().unwrap_or_default();
+    display(&format!("{} (its {part})  {}", name.key, name.text))
+}
+
+/// All that it gives, a line for each: the variables of the catalogue, and the names that the project has.
+pub fn given_lines(variables: &[GivenVariable], names: &[OwnName]) -> Vec<String> {
+    let all = variables.iter().map(given_text).chain(names.iter().map(own_text));
+    all.map(|text| format!("gives      {text}")).collect()
 }
 
 /// The project's services read their variables when they start.
-pub fn from_the_next_start(variables: &[GivenVariable]) -> String {
+pub fn from_the_next_start(addon: &Addon) -> String {
     format!(
         "The project's services have {} from their next start on: `{BIN_NAME} services restart`, or the next \
          deployment.",
-        keys_text(variables)
+        keys_text(addon)
     )
 }
 
@@ -129,7 +166,7 @@ pub fn row(addon: &Addon) -> Vec<String> {
     vec![
         addon.name.clone(),
         addon.title.clone(),
-        keys_text(&addon.variables),
+        keys_text(addon),
         memory_text(addon),
         addon.update.as_ref().map(|update| short_time(&update.updated_at)).unwrap_or_default(),
         state_text(addon),
@@ -173,6 +210,7 @@ pub fn fields(addon: &Addon) -> Vec<(&'static str, String)> {
         ("State", state_text(addon)),
     ];
     fields.extend(addon.variables.iter().map(|variable| ("Gives", given_text(variable))));
+    fields.extend(addon.names.iter().map(|name| ("Gives", own_text(name))));
     fields.extend(addon.services.iter().map(|service| ("Service", service.service_name.clone())));
     for volume in &addon.volumes {
         let used = volume.bytes_used.map(|bytes| format!(", {}", format_bytes(bytes))).unwrap_or_default();
@@ -261,15 +299,46 @@ mod tests {
         for bad in ["REDIS_URL", "REDIS_URL=", "=CACHE_URL", "REDIS_URL=CACHE-URL", "REDIS_URL=9"] {
             assert!(say(bad).unwrap_err().to_string().starts_with("--var takes VARIABLE=NAME"), "{bad}");
         }
-        let variables = json!([{"name": "REDIS_URL", "key": "CACHE_URL", "text": "x"}]);
-        let cache = read(addon("cache", json!({ "variables": variables })));
+        assert_eq!(parts("--part", &["DB_CONNECTION = type:mysql".to_owned()]).unwrap()["DB_CONNECTION"], "type:mysql");
+        for bad in ["CACHE_HOST", "CACHE_HOST=", "9=host", "CACHE_HOST=the host"] {
+            let refused = parts("--part", &[bad.to_owned()]).unwrap_err().to_string();
+            assert!(refused.starts_with("--part takes NAME=PART, such as CACHE_HOST=host"), "{refused}");
+        }
+
+        let map = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+            pairs.iter().map(|(name, other)| ((*name).to_owned(), (*other).to_owned())).collect()
+        };
+        let cache = read(addon(
+            "cache",
+            json!({"variables": [{"name": "REDIS_URL", "key": "CACHE_URL", "text": "x"}],
+                   "names": [{"key": "KV_HOST", "part": "host", "text": "cache"},
+                             {"key": "KV_WORD", "part": "password", "text": "••••••••"}]}),
+        ));
         // By its name in the catalogue, or by the one that it has here.
         for said in ["REDIS_URL", "CACHE_URL"] {
-            let wished = [(said.to_owned(), "KV_URL".to_owned())].into();
-            assert_eq!(renamed(&cache, wished).unwrap()["REDIS_URL"], "KV_URL");
+            let wish = renamed(&cache, map(&[(said, "KV_URL")]), None).unwrap();
+            assert_eq!((wish.variables, wish.names), (map(&[("REDIS_URL", "KV_URL")]), None));
         }
-        let refused = renamed(&cache, [("MYSQL_URL".to_owned(), "X".to_owned())].into()).unwrap_err();
-        assert_eq!(refused.to_string(), "cache gives no variable MYSQL_URL, only CACHE_URL");
+        // Of the project's own names the others stay as they are, also when two change places.
+        for (wished, names) in [
+            (map(&[("KV_HOST", "HOST")]), map(&[("HOST", "host"), ("KV_WORD", "password")])),
+            (
+                map(&[("KV_HOST", "KV_WORD"), ("KV_WORD", "KV_HOST")]),
+                map(&[("KV_WORD", "host"), ("KV_HOST", "password")]),
+            ),
+        ] {
+            let wish = renamed(&cache, wished, None).unwrap();
+            assert_eq!((wish.variables, wish.names), (BTreeMap::new(), Some(names)));
+        }
+        let none = renamed(&cache, map(&[("REDIS_URL", "KV_URL")]), Some(BTreeMap::new())).unwrap();
+        assert_eq!((none.variables.len(), none.names), (1, Some(BTreeMap::new())));
+        let refused = |wished: BTreeMap<String, String>, names| renamed(&cache, wished, names).unwrap_err().to_string();
+        assert_eq!(
+            refused(map(&[("MYSQL_URL", "X")]), None),
+            "cache gives no variable MYSQL_URL, only CACHE_URL, KV_HOST, KV_WORD"
+        );
+        let twice = refused(map(&[("KV_HOST", "HOST")]), Some(map(&[("HOST", "host")])));
+        assert!(twice.starts_with("KV_HOST is one of the project's own names"), "{twice}");
     }
 
     #[test]
@@ -307,6 +376,7 @@ mod tests {
             "cache",
             json!({"questions": [question], "previews": "none", "services": [{"service_name": "cache"}],
                    "variables": [{"name": "REDIS_URL", "key": "CACHE_URL", "text": "redis://cache:6379\u{1b}[2J"}],
+                   "names": [{"key": "CACHE_KIND", "part": "type:redis", "text": "redis"}],
                    "volumes": [{"name": "data", "service_names": ["cache"], "bytes_used": 12_582_912}],
                    "update": {"revision": "77b0", "updated_at": "2026-12-27T07:00:00Z"}}),
         ));
@@ -314,6 +384,7 @@ mod tests {
         let has = |label: &str| fields.iter().find(|(l, _)| *l == label).map(|(_, text)| text.as_str());
         assert_eq!(has("Add-on"), Some("cache (Redis)"));
         assert_eq!(has("Gives"), Some("CACHE_URL (its REDIS_URL)  redis://cache:6379\\u{1b}[2J"));
+        assert!(fields.contains(&("Gives", "CACHE_KIND (its type)  redis".to_owned())), "{fields:?}");
         assert_eq!(has("Disk"), Some("data  cache, 12.0 MiB"));
         assert_eq!(has("Update"), Some("one from 2026-12-27 07:00:00: `oxa addons update cache`"));
         assert_eq!(has("Previews"), Some("a new one gets none"));
@@ -322,7 +393,7 @@ mod tests {
             setting_lines(&one.questions),
             ["setting    MEMORY: Memory for the data, at most (one of 64mb, 1gb; now 64mb)"]
         );
-        assert_eq!(row(&one), ["cache", "Redis", "CACHE_URL", "20 MB", "2026-12-27 07:00:00", "runs"]);
-        assert!(from_the_next_start(&one.variables).starts_with("The project's services have CACHE_URL from"));
+        assert_eq!(row(&one), ["cache", "Redis", "CACHE_URL, CACHE_KIND", "20 MB", "2026-12-27 07:00:00", "runs"]);
+        assert!(from_the_next_start(&one).starts_with("The project's services have CACHE_URL, CACHE_KIND from"));
     }
 }

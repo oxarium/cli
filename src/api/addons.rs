@@ -7,7 +7,8 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::apps::{
-    AppCheck, AppDeployment, AppSource, AppUpdate, AppVolume, GivenVariable, LOOKUP_TIMEOUT, Question, UpdateDisks,
+    AppCheck, AppDeployment, AppSource, AppUpdate, AppVolume, GivenVariable, LOOKUP_TIMEOUT, OwnName, Question,
+    UpdateDisks,
 };
 use super::databases::parse;
 use super::models::{Actor, Items};
@@ -44,6 +45,8 @@ pub struct Addon {
     pub title: String,
     pub update: Option<AppUpdate>,
     pub variables: Vec<GivenVariable>,
+    /// Beside them.
+    pub names: Vec<OwnName>,
     /// `own`: every new preview gets one like it. `none`: it gets none.
     pub previews: String,
     /// What can be answered again. The default is what it has now.
@@ -68,6 +71,9 @@ pub struct AddonWish {
     pub name: Option<String>,
     /// What its variables are called in the project, by their names in the catalogue.
     pub variables: BTreeMap<String, String>,
+    /// All the names that the project has for parts of its address, each with its part. `None`: those that the code of
+    /// the newest deployment reads, or as they are.
+    pub names: Option<BTreeMap<String, String>>,
     /// `own` or `none`.
     pub previews: Option<String>,
 }
@@ -80,6 +86,7 @@ impl AddonWish {
         for (key, value) in [
             ("name", self.name.as_ref().map(|name| json!(name))),
             ("variables", variables),
+            ("names", self.names.as_ref().map(|names| json!(names))),
             ("previews", self.previews.as_ref().map(|previews| json!(previews))),
         ] {
             body.extend(value.map(|value| (key.to_owned(), value)));
@@ -182,14 +189,18 @@ mod tests {
         let wish = AddonWish {
             name: Some("cache".into()),
             variables: [("REDIS_URL".to_owned(), "CACHE_URL".to_owned())].into(),
+            names: Some([("CACHE_HOST".to_owned(), "host".to_owned())].into()),
             previews: Some("none".into()),
         };
         let source = AppSource { values: [("MEMORY".to_owned(), "1gb".to_owned())].into(), ..source };
         assert_eq!(
             Value::Object(wish.body(&source)),
             json!({"slug": "redis", "values": {"MEMORY": "1gb"}, "name": "cache", "previews": "none",
-                   "variables": {"REDIS_URL": "CACHE_URL"}})
+                   "variables": {"REDIS_URL": "CACHE_URL"}, "names": {"CACHE_HOST": "host"}})
         );
+        // None of them is something else than not said.
+        let none = AddonWish { names: Some(BTreeMap::new()), ..AddonWish::default() };
+        assert_eq!(Value::Object(none.body(&AppSource::default())), json!({"names": {}}));
         assert_eq!(Value::Object(AddonWish::default().body(&AppSource::default())), json!({}));
         assert_eq!(
             Value::Object(UpdateDisks { empty: true, ..UpdateDisks::default() }.body()),

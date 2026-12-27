@@ -21,13 +21,14 @@ use crate::error::{Error, Result};
 const PRODUCTION: &str = "production";
 
 /// What an agent gets of one.
-const ADDON: [&str; 17] = [
+const ADDON: [&str; 18] = [
     "id",
     "slug",
     "name",
     "title",
     "update",
     "variables",
+    "names",
     "previews",
     "questions",
     "services",
@@ -67,6 +68,10 @@ pub struct WishArgs {
     pub env_file: Option<String>,
     /// Other names for its variables in the project, e.g. {"REDIS_URL": "CACHE_URL"}.
     pub variables: Option<BTreeMap<String, String>>,
+    /// Names that the project's code has for parts of its address, all of them, e.g. {"CACHE_HOST": "host"}. A part is
+    /// host, port, user, password, name, url, direct_url or type:<word>. Default when adding: those that the code of
+    /// the newest deployment reads. {} is none.
+    pub names: Option<BTreeMap<String, String>>,
     /// What every new preview gets: "own", an empty one with passwords of its own (the default), or "none".
     pub previews: Option<Previews>,
 }
@@ -79,6 +84,7 @@ impl fmt::Debug for WishArgs {
             .field("values", &names)
             .field("env_file", &self.env_file)
             .field("variables", &self.variables)
+            .field("names", &self.names)
             .field("previews", &self.previews)
             .finish()
     }
@@ -132,7 +138,11 @@ impl WishArgs {
     /// Something is to be another way than it is.
     fn changes(&self) -> bool {
         let some = |given: &Option<BTreeMap<String, String>>| given.as_ref().is_some_and(|given| !given.is_empty());
-        some(&self.values) || self.env_file.is_some() || some(&self.variables) || self.previews.is_some()
+        some(&self.values)
+            || self.env_file.is_some()
+            || some(&self.variables)
+            || self.names.is_some()
+            || self.previews.is_some()
     }
 
     fn answer(&self, asked: &mut Asked) -> Result<()> {
@@ -145,7 +155,7 @@ impl WishArgs {
             Previews::Own => "own".to_owned(),
             Previews::None => "none".to_owned(),
         });
-        AddonWish { name, variables: self.variables.clone().unwrap_or_default(), previews }
+        AddonWish { name, variables: self.variables.clone().unwrap_or_default(), names: self.names.clone(), previews }
     }
 }
 
@@ -196,7 +206,7 @@ impl Backend {
                 let mut value = self.addon_changed(client, &added, newest, args.wait_seconds, &asked.unused)?;
                 value["next"] = json!(format!(
                     "The project's services have {} from their next start on: a deployment, or a restart by the user.",
-                    addons::keys_text(&added.value.variables)
+                    addons::keys_text(&added.value)
                 ));
                 Ok(value)
             }
@@ -211,8 +221,8 @@ impl Backend {
         let again = args.again.unwrap_or(false) || disks.empty;
         if args.wish.changes() && (again || disks.without_backup) {
             return Err(Error::invalid(
-                "again, without_backup and empty_disks go with an update; changing values, variables or previews is a \
-                 call of its own",
+                "again, without_backup and empty_disks go with an update; changing values, variables, names or \
+                 previews is a call of its own",
             ));
         }
         let mut asked = Asked::installed();
@@ -222,8 +232,8 @@ impl Backend {
         let addon = addons::find(client.addons(&environment)?, &args.addon, false)?;
         let reason = args.reason.as_deref();
         if args.wish.changes() {
-            let mut wish = args.wish.wish(None);
-            wish.variables = addons::renamed(&addon.value, wish.variables)?;
+            let AddonWish { variables, names, previews, .. } = args.wish.wish(None);
+            let wish = AddonWish { previews, ..addons::renamed(&addon.value, variables, names)? };
             return match asked.send(|source| client.change_addon(&addon.value.id, source, &wish, reason))? {
                 Change::Held(approval) => Ok(held(&approval)),
                 Change::Applied(changed) => {

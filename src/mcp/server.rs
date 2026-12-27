@@ -59,7 +59,8 @@ summary. Ask the user for everything in `needs`; never make an answer up. How to
 first time is shown only in the dashboard, on `app_page`. It is backed up every night and before each \
 update. apps_restore brings a backup back; tell the user first when the app's database is not in it. \
 Redis, MySQL and the like go into a project that exists: addons_add, with the same questions as an app. Its services \
-find what they need in the variables that the add-on gives, from their next start on. \
+find what they need in the variables that the add-on gives, also under the names that its code has for them, from \
+their next start on. \
 services_exec runs one command in a service's container: what runs belongs into `command`, a password into `env`. \
 When something does not work, or after a deployment, alerts_list with status \"firing\" says what the platform has noticed. \
 ledger_adjust repeated with the same arguments applies once; amounts are whole numbers of the smallest unit. \
@@ -927,7 +928,7 @@ mod tests {
         for (name, required) in [("addons_add", "app"), ("addons_update", "addon")] {
             let tool = tools.iter().find(|t| t.name == name).unwrap();
             let schema = serde_json::to_value(&tool.input_schema).unwrap();
-            for property in ["values", "env_file", "variables", "previews"] {
+            for property in ["values", "env_file", "variables", "names", "previews"] {
                 assert!(schema["properties"][property].is_object(), "{name} has no {property}");
             }
             assert_eq!(schema["required"], json!([required]), "{schema}");
