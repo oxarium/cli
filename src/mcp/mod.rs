@@ -9,6 +9,7 @@ mod app_backups;
 mod apps;
 pub mod billing;
 mod compute;
+mod data_api;
 mod exec;
 mod imports;
 mod server;

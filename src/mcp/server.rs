@@ -22,6 +22,7 @@ use super::compute::{
     DeployCancelArgs, DeployCreateArgs, DeployListArgs, DeployPromoteArgs, DeployRollbackArgs, DeployStatusArgs,
     EnvArgs, LogsQueryArgs, MigrationApplyArgs, MigrationPlanArgs, ServicesUpdateArgs,
 };
+use super::data_api::{DataApiArgs, DataApiUpdateArgs};
 use super::exec::ServicesExecArgs;
 use super::imports::{CutoverArgs, ImportArgs, ImportStatusArgs};
 use super::tools::{
@@ -33,7 +34,7 @@ use crate::brand;
 use crate::error::Result;
 
 pub const INSTRUCTIONS: &str = "\
-Manages projects, environments, environment variables, managed Postgres databases, deployments, services, \
+Manages projects, environments, environment variables, managed Postgres databases and their Data API, deployments, services, \
 apps, logs, alerts, domains, migrations, end users and their attributes, balances, payments and analytics of the platform \
 through its API, with the API token configured for this server. \
 Variable values are write-only: they can be set but are never returned. Database passwords are never \
@@ -47,6 +48,8 @@ A deployment that needs approval is built and planned first: deploy_create and d
 to the user; it is released when a human approves it, so never create it again. Images are deployed by \
 digest (image@sha256:...), never by tag. A rollback never undoes a migration. Call db_migration_plan before \
 db_migration_apply; a destructive plan needs allow_destructive after the user agreed. \
+The Data API (/rest/v1) opens tables to browsers under row level security, and every change of it waits for an admin: \
+before data_api_update call data_api_objects, and tell the user what opens and which tables have no policy. \
 migration_import builds a preview from Supabase or Biome and/or Vercel and, by default, asks for the cutover approval \
 when the verification passes; production and DNS change only after a human approves migration_cutover's \
 request. Never report a cutover as done while its status is \"held_for_approval\". \
@@ -240,6 +243,33 @@ impl Server {
     )]
     async fn db_backups(&self, Parameters(args): Parameters<DbArgs>) -> CallToolResult {
         self.call(move |b| b.db_backups(&args)).await
+    }
+
+    #[tool(
+        name = "data_api_info",
+        description = "The project's Data API (/rest/v1): state, address, key, settings, and the advisor's findings with their SQL.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn data_api_info(&self, Parameters(args): Parameters<DataApiArgs>) -> CallToolResult {
+        self.call(move |b| b.data_api_info(&args)).await
+    }
+
+    #[tool(
+        name = "data_api_objects",
+        description = "What visitors and signed-in users reach over the Data API, or would once it is switched on.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn data_api_objects(&self, Parameters(args): Parameters<DataApiArgs>) -> CallToolResult {
+        self.call(move |b| b.data_api_objects(&args)).await
+    }
+
+    #[tool(
+        name = "data_api_update",
+        description = "Ask to switch the Data API on or off, or to change its settings. Always waits for an admin's approval.",
+        annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = false, open_world_hint = false)
+    )]
+    async fn data_api_update(&self, Parameters(args): Parameters<DataApiUpdateArgs>) -> CallToolResult {
+        self.call(move |b| b.data_api_update(&args)).await
     }
 
     // Annotations are per tool, not per call: with `write: true` this can change data.
@@ -706,6 +736,9 @@ mod tests {
                 "billing_payments_list",
                 "billing_product_upsert",
                 "billing_redeliver",
+                "data_api_info",
+                "data_api_objects",
+                "data_api_update",
                 "db_backups",
                 "db_info",
                 "db_list",
@@ -750,6 +783,8 @@ mod tests {
                     "apps_backups",
                     "apps_check",
                     "apps_search",
+                    "data_api_info",
+                    "data_api_objects",
                     "db_info",
                     "db_schema",
                     "db_backups",
@@ -791,6 +826,7 @@ mod tests {
                 "apps_restore",
                 "apps_update",
                 "billing_connection_configure",
+                "data_api_update",
                 "db_migration_apply",
                 "db_query",
                 "db_restore",

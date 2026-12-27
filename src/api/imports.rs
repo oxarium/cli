@@ -125,6 +125,12 @@ impl Import {
     pub fn verification_passed(&self) -> Option<bool> {
         self.report.get("verification").and_then(|v| v.get("passed")).and_then(Value::as_bool)
     }
+
+    /// Until when the server keeps the connection to the source after the cutover, for the users' sessions. `None`:
+    /// it keeps none.
+    pub fn source_kept_until(&self) -> Option<&str> {
+        self.report.pointer("/cutover/sessions/looks/source_kept_until").and_then(Value::as_str)
+    }
 }
 
 fn import_path(import_id: &str, suffix: &str) -> Result<String> {
@@ -169,9 +175,11 @@ impl Client {
         }
     }
 
-    /// `POST /v1/imports/{id}/cutover`: always held for approval (`202`).
-    pub fn request_cutover(&self, import_id: &str, reason: Option<&str>) -> Result<Json<Approval>> {
-        match self.change::<Value>(Method::Post, &import_path(import_id, "/cutover")?, None, reason)? {
+    /// `POST /v1/imports/{id}/cutover`: always held for approval (`202`). Without `sessions` the source's users sign
+    /// in again.
+    pub fn request_cutover(&self, import_id: &str, sessions: bool, reason: Option<&str>) -> Result<Json<Approval>> {
+        let body = (!sessions).then(|| json!({ "sessions": false }));
+        match self.change::<Value>(Method::Post, &import_path(import_id, "/cutover")?, body.as_ref(), reason)? {
             Change::Held(approval) => Ok(*approval),
             Change::Applied(_) => {
                 Err(Error::invalid_response("the API answered the cutover without an approval (expected 202)"))
@@ -181,6 +189,11 @@ impl Client {
 
     pub fn cancel_import(&self, import_id: &str, reason: Option<&str>) -> Result<Json<Import>> {
         self.write(Method::Post, &import_path(import_id, "/cancel")?, &json!({}), reason)
+    }
+
+    /// Ends the looks at the source after a cutover, and erases the connection to it.
+    pub fn erase_source(&self, import_id: &str, reason: Option<&str>) -> Result<()> {
+        self.send(Method::Delete, &import_path(import_id, "/source")?, None, reason).map(drop)
     }
 }
 

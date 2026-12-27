@@ -101,6 +101,8 @@ pub struct ImportStatusArgs {
 pub struct CutoverArgs {
     /// Import id. Default: the project's newest import.
     pub import: Option<String>,
+    /// Keep the source's users signed in. Default true; with false everybody signs in again.
+    pub sessions: Option<bool>,
     /// Project id, slug or name. Default: the linked project.
     pub project: Option<String>,
     /// Why this change is made; stored in the audit log.
@@ -264,7 +266,8 @@ impl Backend {
             Some(id) => id.clone(),
             None => self.find_import(args.project.as_deref(), None)?.value.id,
         };
-        let approval = self.client()?.request_cutover(&import_id, args.reason.as_deref())?;
+        let sessions = args.sessions.unwrap_or(true);
+        let approval = self.client()?.request_cutover(&import_id, sessions, args.reason.as_deref())?;
         Ok(cutover_value(&import_id, &approval))
     }
 }
