@@ -56,7 +56,7 @@ pub fn explained(err: Error) -> Error {
         "The token needs the scope services:exec. No preset has it: choose it by hand when you create a token in the \
          dashboard.",
     )
-    .with_hint_for("not_found", "A server older than 0.2.0 cannot do this yet.")
+    .with_hint_for("not_found", "A server from before this version cannot do this yet: update it.")
 }
 
 impl Client {
