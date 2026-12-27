@@ -19,8 +19,9 @@ use crate::error::{Error, Result};
 use crate::output::format_bytes;
 use crate::sanitize::display;
 
-/// The apps that have every word somewhere, those with the words in their names first.
-pub fn search(list: Json<AppList>, words: &[String], category: Option<&str>) -> Json<AppList> {
+/// The apps that have every word somewhere, those with the words in their names first. `only_addons`: those that can be
+/// added to a project.
+pub fn search(list: Json<AppList>, words: &[String], category: Option<&str>, only_addons: bool) -> Json<AppList> {
     let words: Vec<String> = words.iter().flat_map(|w| w.split_whitespace()).map(str::to_lowercase).collect();
     let Json { value, mut raw } = list;
     let raws = raw.get_mut("data").and_then(Value::as_array_mut).map(std::mem::take).unwrap_or_default();
@@ -28,7 +29,8 @@ pub fn search(list: Json<AppList>, words: &[String], category: Option<&str>) -> 
     for (app, raw) in value.data.into_iter().zip(raws) {
         let name = format!("{}\n{}", app.slug, app.name).to_lowercase();
         let all = format!("{name}\n{}\n{}\n{}", app.description, app.category, app.tags.join("\n")).to_lowercase();
-        if words.iter().all(|w| all.contains(w)) && category.is_none_or(|c| app.category.eq_ignore_ascii_case(c)) {
+        let category = category.is_none_or(|c| app.category.eq_ignore_ascii_case(c));
+        if category && words.iter().all(|w| all.contains(w)) && (!only_addons || !app.gives.is_empty()) {
             found.push((!words.iter().all(|w| name.contains(w)), app, raw));
         }
     }
@@ -334,11 +336,16 @@ mod tests {
     #[test]
     fn every_word_counts_and_names_come_first() {
         let words = |text: &str| vec![text.to_owned()];
-        assert_eq!(slugs(&search(list(), &[], None)).len(), 4);
-        assert_eq!(slugs(&search(list(), &words("STATISTICS"), None)), ["statistics-for-strava", "umami"]);
-        assert_eq!(slugs(&search(list(), &words("website privacy"), None)), ["umami"]);
-        assert_eq!(slugs(&search(list(), &words("website"), Some("Monitoring"))), ["uptime-kuma"]);
-        assert!(slugs(&search(list(), &words("wiki"), None)).is_empty());
+        assert_eq!(slugs(&search(list(), &[], None, false)).len(), 4);
+        assert_eq!(slugs(&search(list(), &words("STATISTICS"), None, false)), ["statistics-for-strava", "umami"]);
+        assert_eq!(slugs(&search(list(), &words("website privacy"), None, false)), ["umami"]);
+        assert_eq!(slugs(&search(list(), &words("website"), Some("Monitoring"), false)), ["uptime-kuma"]);
+        assert!(slugs(&search(list(), &words("wiki"), None, false)).is_empty());
+        // An older server does not say what can be added.
+        assert!(slugs(&search(list(), &[], None, true)).is_empty());
+        let mut some = list();
+        some.value.data[1].gives = vec!["UMAMI_URL".to_owned()];
+        assert_eq!(slugs(&search(some, &[], None, true)), ["umami"]);
     }
 
     #[test]

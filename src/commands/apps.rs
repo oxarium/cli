@@ -9,7 +9,7 @@ use super::{Ctx, app_backups, deploy};
 use crate::api::apps::{App, AppCheck, AppSource, AppSummary, ProjectApp, UpdateDisks};
 use crate::api::{Client, Json};
 use crate::apps::source::{Asked, pairs};
-use crate::apps::{self, Update, backups};
+use crate::apps::{self, Update, addons, backups};
 use crate::brand::BIN_NAME;
 use crate::cli::{AppsArgs, AppsCmd, AppsInstallArgs, AppsUpdateArgs, ComposeArgs, WaitArgs};
 use crate::context::project_page;
@@ -23,9 +23,9 @@ const ROUNDS: usize = 4;
 const NAME_MAX: usize = 60;
 
 pub fn run(ctx: &Ctx, args: AppsArgs) -> Result<Exit> {
-    let Some(cmd) = args.cmd else { return list(ctx, &args.search, args.category.as_deref()) };
-    if args.category.is_some() || !args.search.is_empty() {
-        return Err(Error::usage("search words and --category do not go with a subcommand"));
+    let Some(cmd) = args.cmd else { return list(ctx, &args.search, args.category.as_deref(), args.addons) };
+    if args.category.is_some() || args.addons || !args.search.is_empty() {
+        return Err(Error::usage("search words, --category and --addons do not go with a subcommand"));
     }
     match cmd {
         AppsCmd::Show { app: Some(slug) } => show(ctx, &slug),
@@ -38,10 +38,10 @@ pub fn run(ctx: &Ctx, args: AppsArgs) -> Result<Exit> {
     }
 }
 
-fn list(ctx: &Ctx, words: &[String], category: Option<&str>) -> Result<Exit> {
+fn list(ctx: &Ctx, words: &[String], category: Option<&str>, only_addons: bool) -> Result<Exit> {
     let all = ctx.session()?.client.apps()?;
     let empty = all.value.data.is_empty();
-    let found = apps::search(all, words, category);
+    let found = apps::search(all, words, category, only_addons);
     ctx.show(&found, |found| {
         if found.data.is_empty() {
             let what = if empty { "This server has no catalogue of apps yet." } else { "No app matches." };
@@ -55,6 +55,11 @@ fn list(ctx: &Ctx, words: &[String], category: Option<&str>) -> Result<Exit> {
         };
         let rows: Vec<Vec<String>> = found.data.iter().map(row).collect();
         ctx.out.table(&["app", "name", "category", "memory", "what it is"], &rows);
+        let into: Vec<&str> = found.data.iter().filter(|app| !app.gives.is_empty()).map(|app| &*app.slug).collect();
+        if let Some(first) = into.first() {
+            let (all, first) = (display(&into.join(", ")), display(first));
+            ctx.out.note(&format!("Into a project that exists: {all}. `{BIN_NAME} addons add {first}`"));
+        }
     });
     Ok(Exit::Ok)
 }
@@ -66,7 +71,13 @@ fn show(ctx: &Ctx, slug: &str) -> Result<Exit> {
         for line in apps::question_lines(&app.questions, &[], &BTreeSet::new()) {
             ctx.out.line(&line);
         }
-        ctx.out.note(&format!("Install it: `{BIN_NAME} apps install {}`", display(&app.summary.slug)));
+        let slug = display(&app.summary.slug);
+        if app.summary.alone != Some(false) {
+            ctx.out.note(&format!("Install it: `{BIN_NAME} apps install {slug}`"));
+        }
+        if !app.summary.gives.is_empty() {
+            ctx.out.note(&format!("Add it to a project that exists: `{BIN_NAME} addons add {slug}`"));
+        }
     });
     Ok(Exit::Ok)
 }
@@ -84,6 +95,9 @@ fn app_fields(app: &App) -> Vec<(&'static str, String)> {
     }
     if !about.managed.is_empty() {
         fields.push(("Provided", about.managed.join(", ")));
+    }
+    if !about.gives.is_empty() {
+        fields.push(("Gives", about.gives.join(", ")));
     }
     fields.extend(app.download_bytes.map(|bytes| ("Download", format!("{} at most", format_bytes(bytes)))));
     for (label, link) in [("Website", &app.website), ("Docs", &app.docs), ("Source", &app.source)] {
@@ -190,6 +204,9 @@ fn install(ctx: &Ctx, args: &AppsInstallArgs) -> Result<Exit> {
     let client = &session.client;
     let workspace = session.resolver().workspace(ctx.global.workspace.as_deref())?;
     let app = asked.source.slug.as_deref().map(|slug| apps::find(client, slug)).transpose()?;
+    if let Some(app) = &app {
+        addons::installable(&app.value)?;
+    }
     found_note(ctx, &asked);
     if args.check || !ctx.out.is_json() {
         let ended = look(ctx, &mut asked, args.check, |source| client.check_app(&workspace.id, source, None))?;

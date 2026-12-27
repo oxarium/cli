@@ -348,6 +348,9 @@ pub struct AppsArgs {
     /// Only this category, such as automation or monitoring
     #[arg(long, value_name = "CATEGORY")]
     pub category: Option<String>,
+    /// Only what can be added to a project that exists (see `addons add`)
+    #[arg(long)]
+    pub addons: bool,
     #[command(subcommand)]
     pub cmd: Option<AppsCmd>,
 }
@@ -2414,7 +2417,7 @@ mod tests {
         };
         assert!(apps(&["apps"]).cmd.is_none());
         let list = apps(&["apps", "uptime", "status", "--category", "monitoring"]);
-        assert_eq!((list.search.len(), list.category.as_deref()), (2, Some("monitoring")));
+        assert_eq!((list.search.len(), list.category.as_deref(), list.addons), (2, Some("monitoring"), false));
         // A flag in front of the subcommand does not make search words of it.
         let args = apps(&["apps", "--json", "install", "umami", "--set", "TZ=UTC", "--set", "A=b", "--check"]);
         let Some(AppsCmd::Install(install)) = args.cmd else { panic!("{args:?}") };

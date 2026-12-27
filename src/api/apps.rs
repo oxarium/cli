@@ -32,6 +32,8 @@ pub struct AppSummary {
     pub managed: Vec<String>,
     /// The variables that a project gets when this is added to it. Empty: it cannot be added to one.
     pub gives: Vec<String>,
+    /// It can be a project of its own. An older server does not say so: then every app can.
+    pub alone: Option<bool>,
 }
 
 #[derive(Clone, Debug, Deserialize)]

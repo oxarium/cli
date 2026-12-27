@@ -15,7 +15,7 @@ use super::tools::Backend;
 use crate::api::apps::{AppCheck, ProjectApp, UpdateDisks};
 use crate::api::{Client, Json};
 use crate::apps::source::Asked;
-use crate::apps::{self, Update, backups};
+use crate::apps::{self, Update, addons, backups};
 use crate::context::project_page;
 use crate::error::{Error, Result};
 
@@ -24,8 +24,9 @@ const SEARCH_DEFAULT: u32 = 20;
 const SEARCH_MAX: u32 = 50;
 
 /// What an agent gets of an app: without its compose file, its logo and its other languages.
-const IN_A_LIST: [&str; 7] = ["slug", "name", "description", "category", "tags", "memory_mb", "managed"];
-const IN_FULL: [&str; 14] = [
+const IN_A_LIST: [&str; 9] =
+    ["slug", "name", "description", "category", "tags", "memory_mb", "managed", "gives", "alone"];
+const IN_FULL: [&str; 16] = [
     "slug",
     "name",
     "description",
@@ -33,6 +34,8 @@ const IN_FULL: [&str; 14] = [
     "tags",
     "memory_mb",
     "managed",
+    "gives",
+    "alone",
     "website",
     "docs",
     "source",
@@ -50,6 +53,8 @@ pub struct AppsSearchArgs {
     pub query: Option<String>,
     /// Only this category, one of `categories` in the result.
     pub category: Option<String>,
+    /// Only what can be added to a project that exists (addons_add), such as Redis or MySQL. Default false.
+    pub addons: Option<bool>,
     /// The slug of one app: returns that app with the questions it asks.
     pub app: Option<String>,
     /// Maximum apps to return (1-50, default 20).
@@ -243,7 +248,7 @@ impl Backend {
         let all = client.apps()?;
         let categories: BTreeSet<String> = all.value.data.iter().map(|app| app.category.clone()).collect();
         let words: Vec<String> = args.query.iter().cloned().collect();
-        let found = apps::search(all, &words, args.category.as_deref());
+        let found = apps::search(all, &words, args.category.as_deref(), args.addons.unwrap_or(false));
         let limit = args.limit.unwrap_or(SEARCH_DEFAULT).clamp(1, SEARCH_MAX);
         let raws = found.raw.get("data").and_then(Value::as_array).into_iter().flatten();
         let data: Vec<Value> = raws.take(limit as usize).map(|app| pick(app, &IN_A_LIST)).collect();
@@ -289,6 +294,9 @@ impl Backend {
         }
         let client = self.client()?;
         let app = asked.source.slug.as_deref().map(|slug| apps::find(client, slug)).transpose()?;
+        if let Some(app) = &app {
+            addons::installable(&app.value)?;
+        }
         let name = args.name.clone().or_else(|| app.map(|app| app.value.summary.name)).or_else(|| asked.project_name());
         let name = name.ok_or_else(|| Error::invalid("pass `name`: nothing says how the project is called"))?;
         let workspace = self.resolver()?.workspace(None)?;

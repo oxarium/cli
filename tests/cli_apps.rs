@@ -157,6 +157,49 @@ fn one_app_and_a_name_that_is_not_there() {
 }
 
 #[test]
+fn some_go_into_a_project_that_exists() {
+    let redis = |more: Value| {
+        let mut app = summary("redis", "Redis", "A fast cache.", "database");
+        let known = json!({"gives": ["REDIS_URL"], "alone": false, "managed": [], "updated_at": "2026-12-27T07:00:00Z",
+                           "settings": {}, "questions": []});
+        app.as_object_mut().unwrap().extend(known.as_object().unwrap().clone());
+        app.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        app
+    };
+    let all = json!({"generated_at": "2026-12-27T07:00:00Z", "data": [
+        summary("umami", "Umami", "Website statistics without cookies.", "analytics"), redis(json!({}))]});
+    let replies = vec![
+        ok(all.clone()),
+        ok(all),
+        ok(redis(json!({}))),
+        ok(redis(json!({"alone": true}))),
+        ok(workspaces()),
+        ok(redis(json!({}))),
+    ];
+    let mock = Mock::start(replies);
+    let sb = mock.sandbox();
+    let out = sb.run(&["apps"], "");
+    out.expect(0);
+    assert!(out.stderr.contains("Into a project that exists: redis. `oxa addons add redis`"), "{}", out.stderr);
+    let out = sb.run(&["apps", "--addons"], "");
+    out.expect(0);
+    assert!(out.stdout.contains("redis") && !out.stdout.contains("umami"), "{}", out.stdout);
+    let out = sb.run(&["apps", "show", "redis"], "");
+    out.expect(0);
+    assert!(out.stdout.contains("REDIS_URL") && !out.stderr.contains("apps install"), "{}", out.all_output());
+    let out = sb.run(&["apps", "show", "redis"], "");
+    out.expect(0);
+    for want in ["`oxa apps install redis`", "`oxa addons add redis`"] {
+        assert!(out.stderr.contains(want), "{want}: {}", out.stderr);
+    }
+    let out = sb.run(&["apps", "install", "redis"], "");
+    out.expect(5);
+    assert!(out.stderr.contains("no page of its own"), "{}", out.stderr);
+    sb.run(&["apps", "--addons", "show", "redis"], "").expect(2);
+    assert!(lines(&mock).iter().all(|line| line.starts_with("GET ")), "{:?}", lines(&mock));
+}
+
+#[test]
 fn an_install_shows_what_will_be_there_first() {
     let replies = vec![
         ok(workspaces()),

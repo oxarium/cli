@@ -66,7 +66,18 @@ pub fn renamed(addon: &Addon, wished: BTreeMap<String, String>) -> Result<BTreeM
     wished.into_iter().map(of).collect()
 }
 
-/// Whether an app of the catalogue can be added to a project.
+/// Whether an app of the catalogue can be a project of its own. What has no page of its own is there for others.
+pub fn installable(app: &App) -> Result<()> {
+    if app.summary.alone != Some(false) {
+        return Ok(());
+    }
+    let slug = display(&app.summary.slug);
+    Err(Error::invalid(format!(
+        "{slug} has no page of its own. It goes into a project that exists: `{BIN_NAME} addons add {slug}`"
+    )))
+}
+
+/// Whether one can be added to a project.
 pub fn addable(app: &App) -> Result<()> {
     if !app.summary.gives.is_empty() {
         return Ok(());
