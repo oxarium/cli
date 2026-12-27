@@ -712,6 +712,94 @@ fn mcp_deploys_the_linked_repository_and_says_what_it_is() {
     assert_eq!(mock.requests().len(), 6);
 }
 
+// ---------------------------------------------------------------- what the code needs
+
+/// One that has made what nobody has to be asked for. Redis and two variables are left.
+fn needing(status: &str) -> Value {
+    let needs = json!({
+        "made": ["APP_KEY", "DB_HOST"], "database": "made", "disks": [], "build": [],
+        "addons": [{"slug": "redis", "variables": {"REDIS_HOST": "host"}}],
+        "variables": [{"key": "MAIL_HOST", "example": "127.0.0.1"}, {"key": "STRIPE_KEY", "example": ""}]
+    });
+    deployment(12, status, json!({"source": {"type": "git"}, "needs": needs}))
+}
+
+fn variables(keys: &[&str]) -> Reply {
+    let of =
+        |key: &&str| json!({"key": key, "managed": false, "updated_at": "2026-12-12T09:00:00Z", "updated_by": null});
+    ok(json!({"data": keys.iter().map(of).collect::<Vec<_>>()}))
+}
+
+#[test]
+fn deploy_says_what_it_made_and_what_is_missing() {
+    let mock = Mock::start(vec![
+        ok(environments()),
+        created(deployment(12, "queued", json!({"source": {"type": "git"}}))),
+        ok(needing("migrating")),
+        ok(needing("ready")),
+        services(),
+        variables(&["MAIL_HOST"]),
+        ok(environments()),
+        ok(needing("failed")),
+        variables(&["MAIL_HOST", "REDIS_HOST"]),
+        ok(environments()),
+        ok(needing("ready")),
+    ]);
+    let sb = mock.sandbox();
+    let out = sb.run(&with(&["deploy", "--from-git", "--wait", "--interval", "10ms"]), "");
+    out.expect(0);
+    let made = "made       a PostgreSQL database, APP_KEY, DB_HOST";
+    assert_eq!(out.stdout.matches(made).count(), 1, "{}", out.stdout);
+    let missing: Vec<&str> = out.stdout.lines().filter(|line| line.starts_with("missing ")).collect();
+    assert_eq!(missing.len(), 2, "{}", out.stdout);
+    assert!(missing[0].contains("Redis") && missing[0].contains("`oxa addons add redis`"), "{missing:?}");
+    assert!(missing[0].ends_with("sets REDIS_HOST"), "{missing:?}");
+    assert!(missing[1].contains("STRIPE_KEY: ") && !missing[1].contains("MAIL_HOST"), "one is set: {missing:?}");
+
+    // Somebody has added Redis since; and a failure may come from what is not set.
+    let out = sb.run(&with(&["deployments", "show", DEPLOYMENT]), "");
+    out.expect(0);
+    assert!(out.stdout.contains("a PostgreSQL database, APP_KEY, DB_HOST"), "{}", out.stdout);
+    assert!(!out.stdout.contains("Redis") && out.stdout.contains("missing    STRIPE_KEY: "), "{}", out.stdout);
+
+    // As the server says it, and nothing more is asked for.
+    let out = sb.run(&with(&["--json", "deployments", "show", DEPLOYMENT]), "");
+    out.expect(0);
+    assert_eq!(out.json(), needing("ready"));
+    let reqs = mock.requests();
+    assert!(reqs[5].line.starts_with(&format!("GET /v1/environments/{ENV}/variables ")), "{}", reqs[5].line);
+    assert_eq!(reqs.len(), 11);
+}
+
+#[test]
+fn mcp_says_what_a_deployment_made_and_what_is_missing() {
+    let mock = Mock::start(vec![
+        ok(needing("ready")),
+        variables(&[]),
+        ok(needing("ready")),
+        variables(&["MAIL_HOST", "STRIPE_KEY", "REDIS_HOST"]),
+        ok(deployment(12, "ready", json!({"needs": null}))),
+    ]);
+    let sb = mock.sandbox();
+    let mut client = mcp(&sb);
+    let mut status = || {
+        let result = client.call("deploy_status", json!({"deployment": DEPLOYMENT}));
+        assert_eq!(structured(&result)["status"], "ready", "{result}");
+        structured(&result).clone()
+    };
+    let first = status();
+    assert_eq!(first["made"], "a PostgreSQL database, APP_KEY, DB_HOST");
+    let missing: Vec<&str> = first["missing"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert_eq!(missing.len(), 2, "{first}");
+    assert!(missing[0].contains("addons_add with slug \"redis\""), "{missing:?}");
+    assert!(missing[1].starts_with("MAIL_HOST, STRIPE_KEY: ") && missing[1].contains("envvar_set"), "{missing:?}");
+    // Seen to since: an agent that asks again adds nothing twice.
+    assert!(status().get("missing").is_none());
+    let nothing = status();
+    assert!(nothing.get("missing").is_none() && nothing.get("made").is_none(), "{nothing}");
+    assert_eq!(mock.requests().len(), 5);
+}
+
 // ---------------------------------------------------------------- deployments
 
 #[test]

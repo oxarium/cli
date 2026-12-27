@@ -791,6 +791,46 @@ pub struct ReleaseCommand {
     pub state: String,
 }
 
+/// What a build found that the project needs beside its code, and what came of it.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct DeploymentNeeds {
+    /// Variables that this deployment made.
+    pub made: Vec<String>,
+    /// PostgreSQL: `made` by it, or `there` already.
+    pub database: Option<String>,
+    pub disks: Vec<NeededDisk>,
+    pub addons: Vec<NeededAddon>,
+    pub variables: Vec<NeededVariable>,
+    /// Of a build that failed: variables that builds do not see.
+    pub build: Vec<String>,
+}
+
+/// A service that keeps its data in a file, without a disk.
+#[derive(Clone, Debug, Deserialize)]
+pub struct NeededDisk {
+    pub service_name: String,
+    /// `None`: only the code knows where the file lies.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// What says where the file lies, name to value.
+    #[serde(default)]
+    pub variables: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct NeededAddon {
+    pub slug: String,
+    /// The project's names, each with the part of the address that it takes.
+    #[serde(default)]
+    pub variables: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct NeededVariable {
+    pub key: String,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct Deployment {
     pub id: String,
@@ -802,6 +842,9 @@ pub struct Deployment {
     /// Of a preview's first one: the add-ons that it waits for, and then those that it went on without.
     #[serde(default)]
     pub awaited_addons: Option<Vec<AddonRef>>,
+    /// `None`: nothing, not known yet, or a server older than 0.2.0.
+    #[serde(default)]
+    pub needs: Option<DeploymentNeeds>,
     #[serde(default)]
     pub project_id: String,
     #[serde(default)]

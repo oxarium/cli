@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use crate::api::Json;
 use crate::api::models::{Deployment, DeploymentBuild, MigrationPlan};
+use crate::deploy::needs;
 use crate::error::{Error, Exit, Result};
 use crate::output::format_bytes;
 use crate::sanitize::display;
@@ -128,6 +129,7 @@ pub struct Progress {
     addons: Option<String>,
     builds: BTreeMap<String, String>,
     planned: bool,
+    made: bool,
     release: String,
 }
 
@@ -148,6 +150,10 @@ impl Progress {
         if let (false, Some(plan)) = (self.planned, &d.migrations) {
             self.planned = true;
             lines.push(format!("plan       {}", plan_summary(plan)));
+        }
+        if let (false, Some(made)) = (self.made, needs::made(d)) {
+            self.made = true;
+            lines.push(format!("made       {made}"));
         }
         if let Some(release) = &d.release_command
             && release.state != self.release
@@ -465,6 +471,22 @@ mod tests {
         assert_eq!(observe("ready", one), ["status     ready"]);
         // All of them run: nothing more to say.
         assert_eq!(observe("ready", Value::Null), Vec::<String>::new());
+    }
+
+    /// A new database takes a while: this says what the deployment waits for.
+    #[test]
+    fn what_it_made_is_said_once() {
+        let mut progress = Progress::default();
+        let mut observe =
+            |status: &str, needs: Value| progress.observe(&deployment(json!({"status": status, "needs": needs})).value);
+        let needs = json!({"made": ["APP_KEY"], "database": "made", "disks": [], "addons": [], "variables": [],
+                           "build": []});
+        assert_eq!(observe("building", Value::Null), ["status     building"]);
+        assert_eq!(
+            observe("migrating", needs.clone()),
+            ["made       a PostgreSQL database, APP_KEY", "status     running migrations and the release command"]
+        );
+        assert_eq!(observe("ready", needs), ["status     ready"]);
     }
 
     #[test]

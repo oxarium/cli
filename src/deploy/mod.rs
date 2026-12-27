@@ -8,6 +8,7 @@
 //! - `archive`: the `tar.zst` of the working tree for an upload deployment
 //! - `detect`: which builder a service directory needs (DP-03)
 //! - `docker`: `--build local` through the Docker CLI
+//! - `needs`: what the code needs beside itself, made or missing
 //! - `progress`: following a deployment, its plan and its exit code
 //! - `sdk`: the SDK a starter template carries
 //! - `sse`: Server-Sent Events of the live log tail
@@ -19,6 +20,7 @@ pub mod detect;
 pub mod docker;
 pub mod image;
 pub mod migrations;
+pub mod needs;
 pub mod progress;
 pub mod sdk;
 pub mod sse;

@@ -21,6 +21,7 @@ use crate::api::{Change, Client, Json, MAX_PAGE_SIZE, PageRequest, collect_pages
 use crate::context::{ProjectRef, approvals_page};
 use crate::deploy::create::{self, Notice};
 use crate::deploy::migrations::{self, MigrationFile};
+use crate::deploy::needs::{self, Reader};
 use crate::deploy::progress::{self, Follow, Followed};
 use crate::deploy::{config, image};
 use crate::error::{Error, Exit, Result};
@@ -354,8 +355,17 @@ impl Backend {
             }
         };
         let held = progress::final_exit(&deployment.value) == Some(Exit::HeldForApproval);
-        let approval_url = held.then(|| approvals_page(client, &deployment.value.project_id)).flatten();
-        Ok(deployment_value(&deployment, approval_url.as_deref()))
+        let d = &deployment.value;
+        let approval_url = held.then(|| approvals_page(client, &d.project_id)).flatten();
+        let mut value = deployment_value(&deployment, approval_url.as_deref());
+        let missing = needs::missing(d, Reader::Agent, || client.variables(&d.environment_id));
+        if let Some(object) = value.as_object_mut() {
+            object.extend(needs::made(d).map(|made| ("made".to_owned(), json!(made))));
+            if !missing.is_empty() {
+                object.insert("missing".to_owned(), json!(missing));
+            }
+        }
+        Ok(value)
     }
 
     pub fn repository_get(&self, args: &RepositoryArgs) -> Result<Value> {

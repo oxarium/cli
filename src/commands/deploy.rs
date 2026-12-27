@@ -15,6 +15,7 @@ use crate::brand;
 use crate::cli::{DeployArgs, WaitArgs};
 use crate::context::{ProjectRef, approvals_page};
 use crate::deploy::create::{self, Notice};
+use crate::deploy::needs::{self, Reader};
 use crate::deploy::progress::{self, Follow, Followed};
 use crate::deploy::{config, docker, image};
 use crate::error::{ClientCode, Error, Exit, Result};
@@ -169,6 +170,7 @@ fn report(ctx: &Ctx, client: &Client, d: &Deployment, exit: Exit, approval_url: 
                     ));
                 }
             }
+            say_missing(ctx, client, d);
         }
         Exit::HeldForApproval => {
             ctx.out.line(&format!("held       deployment #{} is built and planned; it waits for approval", d.number));
@@ -193,7 +195,15 @@ fn report(ctx: &Ctx, client: &Client, d: &Deployment, exit: Exit, approval_url: 
             if let Some(hint) = progress::failure_hint(d) {
                 ctx.out.note(&format!("hint: {hint}"));
             }
+            say_missing(ctx, client, d);
         }
+    }
+}
+
+/// What the project's code still needs, a line for each.
+pub fn say_missing(ctx: &Ctx, client: &Client, d: &Deployment) {
+    for text in needs::missing(d, Reader::Person, || client.variables(&d.environment_id)) {
+        ctx.out.line(&format!("missing    {text}"));
     }
 }
 
@@ -210,6 +220,7 @@ pub fn deployment_fields(d: &Deployment) -> Vec<(&'static str, String)> {
     }
     fields.extend(d.addon.iter().map(|addon| ("Of the add-on", addon.name.clone())));
     fields.extend(progress::addons_text(d).map(|text| ("Add-ons", text)));
+    fields.extend(needs::made(d).map(|text| ("Made", text)));
     let source = match (&d.source.reuse, d.source.kind.as_str()) {
         (Some(reuse), _) => format!("{} ({reuse})", d.source.kind),
         (None, kind) => kind.to_owned(),

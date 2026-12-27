@@ -47,7 +47,9 @@ db_query is read-only unless write is true. Pass `reason` on changes; it is kept
 A deployment that needs approval is built and planned first: deploy_create and deploy_status then answer \
 \"held_for_approval\" with `plan` (images, pending migrations, destructive statements marked). Show the plan \
 to the user; it is released when a human approves it, so never create it again. Images are deployed by \
-digest (image@sha256:...), never by tag. A rollback never undoes a migration. Call db_migration_plan before \
+digest (image@sha256:...), never by tag. A rollback never undoes a migration. `made` is what a deployment set up \
+by itself, `missing` what the project's code still needs: tell the user both, and ask before you add something or \
+set a value. Call db_migration_plan before \
 db_migration_apply; a destructive plan needs allow_destructive after the user agreed. \
 The Data API (/rest/v1) opens tables to browsers under row level security, and every change of it waits for an admin: \
 before data_api_update call data_api_objects, and tell the user what opens and which tables have no policy. \
