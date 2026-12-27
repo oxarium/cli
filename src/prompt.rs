@@ -20,12 +20,18 @@ pub fn secret(prompt: &str) -> Result<String> {
 
 /// Reads one line from the terminal (echoed).
 pub fn line(prompt: &str) -> Result<String> {
+    Ok(answer(prompt)?.unwrap_or_default())
+}
+
+/// The same, `None` when nobody answers (Ctrl-D): not what Enter alone says, where that means something.
+pub fn answer(prompt: &str) -> Result<Option<String>> {
     let mut err = std::io::stderr().lock();
     let _ = write!(err, "{prompt}");
     let _ = err.flush();
     let mut answer = String::new();
-    std::io::stdin().lock().read_line(&mut answer).map_err(|e| Error::io("cannot read from the terminal", &e))?;
-    Ok(answer.trim().to_owned())
+    let read = std::io::stdin().lock().read_line(&mut answer);
+    let read = read.map_err(|e| Error::io("cannot read from the terminal", &e))?;
+    Ok((read > 0).then(|| answer.trim().to_owned()))
 }
 
 /// Asks a yes/no question; anything but `y`/`yes` is no.

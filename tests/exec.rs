@@ -6,10 +6,9 @@
 
 mod common;
 
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::os::unix::fs::OpenOptionsExt;
 use std::process::{Child, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
@@ -18,10 +17,8 @@ use std::time::{Duration, Instant};
 
 use common::{
     ENV, McpClient, Mock, Out, PROJECT, Reply, Sandbox, TOKEN, environments, ok, problem, read_head, respond,
-    structured, websocket,
+    structured, terminal, websocket,
 };
-use rustix::fs::OFlags;
-use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use rustix::termios::{LocalModes, Winsize, tcgetattr, tcsetwinsize};
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
@@ -299,17 +296,6 @@ fn a_reader_that_has_enough_ends_the_command() {
 }
 
 // ---------------------------------------------------------------- a terminal
-
-/// A terminal: the side of the one who types, and the side of the program.
-fn terminal() -> (File, File) {
-    let here = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
-    grantpt(&here).unwrap();
-    unlockpt(&here).unwrap();
-    let name = ptsname(&here, Vec::new()).unwrap().into_string().unwrap();
-    let no_control = i32::try_from(OFlags::NOCTTY.bits()).unwrap();
-    let there = OpenOptions::new().read(true).write(true).custom_flags(no_control).open(name).unwrap();
-    (File::from(here), there)
-}
 
 fn resize(terminal: &File, cols: u16, rows: u16) {
     tcsetwinsize(terminal, Winsize { ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0 }).unwrap();

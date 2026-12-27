@@ -102,6 +102,23 @@ impl Sandbox {
     }
 }
 
+/// A terminal: the side of the one who types, and the side of the program.
+#[cfg(unix)]
+pub fn terminal() -> (std::fs::File, std::fs::File) {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    use rustix::fs::OFlags;
+    use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+
+    let here = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
+    grantpt(&here).unwrap();
+    unlockpt(&here).unwrap();
+    let name = ptsname(&here, Vec::new()).unwrap().into_string().unwrap();
+    let no_control = i32::try_from(OFlags::NOCTTY.bits()).unwrap();
+    let there = std::fs::OpenOptions::new().read(true).write(true).custom_flags(no_control).open(name).unwrap();
+    (std::fs::File::from(here), there)
+}
+
 #[derive(Debug)]
 pub struct Out {
     pub args: Vec<String>,

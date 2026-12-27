@@ -4,11 +4,12 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
 use super::{Ctx, Session, apps};
-use crate::api::models::{Deployment, Environment, ServiceRuntime};
+use crate::api::models::{Deployment, Environment, FoundApp, ServiceRuntime};
 use crate::api::{Client, Json, PageRequest, collect_pages};
 use crate::apps::explained;
 use crate::brand;
@@ -20,6 +21,7 @@ use crate::deploy::progress::{self, Follow, Followed};
 use crate::deploy::{choice, config, docker, image, is_service_name};
 use crate::error::{ClientCode, Error, Exit, Result};
 use crate::output::short_time;
+use crate::prompt;
 use crate::sanitize::display;
 
 /// The project and environment a command acts on (`--project`, `--env`, the link).
@@ -72,18 +74,26 @@ pub fn should_wait(ctx: &Ctx, wait: &WaitArgs) -> bool {
     wait.wait || (ctx.out.stdout_is_tty() && !ctx.out.is_json())
 }
 
+/// How a command ended, and the deployment as it was then.
+type Ended = (Exit, Json<Deployment>);
+
 /// After a deployment was created: follow it, or say how to.
 pub fn finish(ctx: &Ctx, client: &Client, deployment: Json<Deployment>, wait: &WaitArgs) -> Result<Exit> {
+    Ok(finished(ctx, client, deployment, wait, false)?.0)
+}
+
+/// `asks`: the next thing on the terminal is a question about the apps that it found, so no hint says how to name them.
+fn finished(ctx: &Ctx, client: &Client, deployment: Json<Deployment>, wait: &WaitArgs, asks: bool) -> Result<Ended> {
     if !ctx.out.is_json() {
         let d = &deployment.value;
         ctx.out.line(&format!("deployment #{} created ({})", d.number, display(&d.id)));
     }
     if should_wait(ctx, wait) {
-        return follow(ctx, client, deployment, wait.timeout, wait.interval);
+        return followed(ctx, client, deployment, (wait.timeout, wait.interval), asks);
     }
     // Already held (a promotion that reuses its images): say so, also without waiting.
     if progress::final_exit(&deployment.value) == Some(Exit::HeldForApproval) {
-        return Ok(conclude(ctx, client, deployment, Exit::HeldForApproval));
+        return Ok(conclude(ctx, client, deployment, Exit::HeldForApproval, asks));
     }
     if ctx.out.is_json() {
         ctx.out.json_value(&deployment.raw);
@@ -96,7 +106,7 @@ pub fn finish(ctx: &Ctx, client: &Client, deployment: Json<Deployment>, wait: &W
             display(&d.id)
         ));
     }
-    Ok(Exit::Ok)
+    Ok((Exit::Ok, deployment))
 }
 
 /// Follows a deployment and reports how it ended.
@@ -104,9 +114,19 @@ pub fn follow(
     ctx: &Ctx,
     client: &Client,
     first: Json<Deployment>,
-    timeout: std::time::Duration,
-    interval: std::time::Duration,
+    timeout: Duration,
+    interval: Duration,
 ) -> Result<Exit> {
+    Ok(followed(ctx, client, first, (timeout, interval), false)?.0)
+}
+
+fn followed(
+    ctx: &Ctx,
+    client: &Client,
+    first: Json<Deployment>,
+    (timeout, interval): (Duration, Duration),
+    asks: bool,
+) -> Result<Ended> {
     let id = first.value.id.clone();
     let human = !ctx.out.is_json();
     let outcome = progress::follow(
@@ -121,7 +141,7 @@ pub fn follow(
         std::thread::sleep,
     )?;
     match outcome {
-        Followed::Done(deployment, exit) => Ok(conclude(ctx, client, deployment, exit)),
+        Followed::Done(deployment, exit) => Ok(conclude(ctx, client, deployment, exit, asks)),
         Followed::TimedOut(deployment) => {
             if human {
                 ctx.out.warn(&format!(
@@ -135,28 +155,28 @@ pub fn follow(
             } else {
                 ctx.out.json_value(&deployment.raw);
             }
-            Ok(Exit::Error)
+            Ok((Exit::Error, deployment))
         }
     }
 }
 
 /// How a deployment ended, or that it is held. With `--json` a held one gets the key `approval_url`.
-fn conclude(ctx: &Ctx, client: &Client, mut deployment: Json<Deployment>, exit: Exit) -> Exit {
+fn conclude(ctx: &Ctx, client: &Client, mut deployment: Json<Deployment>, exit: Exit, asks: bool) -> Ended {
     let held = exit == Exit::HeldForApproval;
     let approval_url = held.then(|| approvals_page(client, &deployment.value.project_id)).flatten();
     if !ctx.out.is_json() {
-        report(ctx, client, &deployment.value, exit, approval_url.as_deref());
-        return exit;
+        report(ctx, client, &deployment.value, exit, approval_url.as_deref(), asks);
+        return (exit, deployment);
     }
     if let (Some(url), Some(raw)) = (approval_url, deployment.raw.as_object_mut()) {
         raw.insert("approval_url".to_owned(), json!(url));
     }
     ctx.out.json_value(&deployment.raw);
-    exit
+    (exit, deployment)
 }
 
 /// The end of a followed deployment, for people.
-fn report(ctx: &Ctx, client: &Client, d: &Deployment, exit: Exit, approval_url: Option<&str>) {
+fn report(ctx: &Ctx, client: &Client, d: &Deployment, exit: Exit, approval_url: Option<&str>, asks: bool) {
     match exit {
         Exit::Ok => {
             ctx.out.success(&format!("Deployment #{} is ready", d.number));
@@ -193,7 +213,8 @@ fn report(ctx: &Ctx, client: &Client, d: &Deployment, exit: Exit, approval_url: 
                 ctx.out.warn(&line);
             }
             say_choice(ctx, d);
-            if let Some(hint) = progress::failure_hint(d) {
+            let asked_next = asks && !choice::apps(d).is_empty();
+            if let Some(hint) = progress::failure_hint(d).filter(|_| !asked_next) {
                 ctx.out.note(&format!("hint: {hint}"));
             }
             say_missing(ctx, client, d);
@@ -258,7 +279,7 @@ pub fn deployment_fields(d: &Deployment) -> Vec<(&'static str, String)> {
 
 // ------------------------------------------------------------------ deploy
 
-pub fn run(ctx: &Ctx, args: DeployArgs) -> Result<Exit> {
+pub fn run(ctx: &Ctx, mut args: DeployArgs) -> Result<Exit> {
     // Local checks first: nothing is sent for a bad argument.
     let images = image::parse_arguments(&args.image)?;
     if args.preview.is_some() && ctx.global.env.is_some() {
@@ -284,9 +305,40 @@ pub fn run(ctx: &Ctx, args: DeployArgs) -> Result<Exit> {
             brand::BIN_NAME
         )));
     }
-    if args.from_git {
-        return deploy_repository(ctx, &args);
+    let asks = !ctx.out.is_json() && prompt::interactive();
+    loop {
+        let (exit, deployment) = if args.from_git {
+            deploy_repository(ctx, &args, asks)
+        } else {
+            deploy_directory(ctx, &args, &images, asks)
+        }?;
+        let found = choice::apps(&deployment.value);
+        if !asks || found.is_empty() {
+            return Ok(exit);
+        }
+        let Some(names) = choose(ctx, found)? else {
+            return Ok(exit);
+        };
+        args.app = names;
     }
+}
+
+/// Which of several apps run, said at the terminal. `None`: nobody says it.
+fn choose(ctx: &Ctx, found: &[FoundApp]) -> Result<Option<Vec<String>>> {
+    let likely = choice::likely(found).map(|app| display(&app.name)).unwrap_or_default();
+    while let Some(answer) = prompt::answer(&format!("Which of them should run? [{likely}] "))? {
+        match choice::picked(found, &answer) {
+            Ok(names) => return Ok(Some(names)),
+            Err(word) => {
+                ctx.out.warn(&format!("{:?} is none of them; a space stands between two names", display(&word)))
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// The project directory: images that are named or built here, or its files for the instance to build.
+fn deploy_directory(ctx: &Ctx, args: &DeployArgs, images: &docker::Images, asks: bool) -> Result<Ended> {
     let session = ctx.session()?;
     let client = &session.client;
     let dir = project_dir(&session, args.dir.as_deref())?;
@@ -295,20 +347,20 @@ pub fn run(ctx: &Ctx, args: DeployArgs) -> Result<Exit> {
         ctx.out.warn(&format!("{}: unknown key `{}`; the instance may refuse it", brand::CONFIG_FILE, display(key)));
     }
 
-    create::check_services(&loaded, &images)?;
+    create::check_services(&loaded, images)?;
 
-    let (project, env) = destination(ctx, &session, &args)?;
-    let mut request = request(&dir, &args);
-    say_where(ctx, &dir.display().to_string(), &project, &env, &args);
+    let (project, env) = destination(ctx, &session, args)?;
+    let mut request = request(&dir, args);
+    say_where(ctx, &dir.display().to_string(), &project, &env, args);
     if let Some(warning) = create::sdk_warning(client, &dir, &loaded) {
         ctx.out.warn(&warning);
     }
 
     let created = if !images.is_empty() {
-        request.insert("source".to_owned(), create::images_source(&dir, &loaded, &images)?);
+        request.insert("source".to_owned(), create::images_source(&dir, &loaded, images)?);
         client.create_deployment(&env.id, &Value::Object(request), ctx.reason())?
     } else if args.build.is_some() {
-        let images = build_local(ctx, client, &project, &dir, &loaded, &args, None)?;
+        let images = build_local(ctx, client, &project, &dir, &loaded, args, None)?;
         request.insert("source".to_owned(), create::images_source(&dir, &loaded, &images)?);
         client.create_deployment(&env.id, &Value::Object(request), ctx.reason())?
     } else {
@@ -317,7 +369,7 @@ pub fn run(ctx: &Ctx, args: DeployArgs) -> Result<Exit> {
             // A server that builds nothing itself but has a registry (a self-hosted server): the
             // images are built here and pushed there.
             Some(registry) => {
-                let images = build_local(ctx, client, &project, &dir, &loaded, &args, Some(registry))?;
+                let images = build_local(ctx, client, &project, &dir, &loaded, args, Some(registry))?;
                 request.insert("source".to_owned(), create::images_source(&dir, &loaded, &images)?);
                 client.create_deployment(&env.id, &Value::Object(request), ctx.reason())?
             }
@@ -327,7 +379,7 @@ pub fn run(ctx: &Ctx, args: DeployArgs) -> Result<Exit> {
             })?,
         }
     };
-    finish(ctx, client, create::without_upload(created), &args.wait)
+    finished(ctx, client, create::without_upload(created), &args.wait, asks)
 }
 
 /// Where a deployment is sent: that of a preview to the production environment, with the branch.
@@ -378,7 +430,7 @@ fn say_where(ctx: &Ctx, what: &str, project: &ProjectRef, env: &Environment, arg
 
 /// `--from-git`: the instance fetches the repository that the project is linked to, and builds it. What it took is said
 /// by the deployment, so nothing of the working directory goes with it.
-fn deploy_repository(ctx: &Ctx, args: &DeployArgs) -> Result<Exit> {
+fn deploy_repository(ctx: &Ctx, args: &DeployArgs, asks: bool) -> Result<Ended> {
     let branch = args.git_branch.as_deref().or(args.preview.as_deref());
     let source = create::repository_source(branch, args.git_sha.as_deref());
     let session = ctx.session()?;
@@ -388,7 +440,7 @@ fn deploy_repository(ctx: &Ctx, args: &DeployArgs) -> Result<Exit> {
     request.insert("source".to_owned(), source);
     say_where(ctx, "the linked repository", &project, &env, args);
     let created = client.create_deployment(&env.id, &Value::Object(request), ctx.reason())?;
-    finish(ctx, client, create::without_upload(created), &args.wait)
+    finished(ctx, client, create::without_upload(created), &args.wait, asks)
 }
 
 /// `--compose`: the services of a compose file, in a project that exists.

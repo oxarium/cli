@@ -763,6 +763,47 @@ fn deploy_lists_the_apps_of_a_repository_and_takes_the_answer() {
     assert_eq!(mock.requests().len(), 7);
 }
 
+/// Somebody at a terminal is asked, and the next deployment begins with the answer.
+#[cfg(unix)]
+#[test]
+fn deploy_asks_at_a_terminal_which_apps_run() {
+    use std::io::{Read, Write};
+    use std::process::Stdio;
+
+    let queued = |number: u64| created(deployment(number, "queued", json!({"source": {"type": "git"}})));
+    let first = || [ok(environments()), queued(3), ok(several())];
+    let second = [ok(environments()), queued(4), ok(deployment(4, "ready", json!({}))), services()];
+    let mock = Mock::start(first().into_iter().chain(second).chain(first()).collect());
+    let sb = mock.sandbox();
+    // What is typed waits in the terminal until it is asked for.
+    let deploy = |typed: &[u8]| {
+        let (mut here, there) = common::terminal();
+        let mut command = sb.command(&sb.work(), &with(&["deploy", "--from-git", "--wait", "--interval", "10ms"]));
+        here.write_all(typed).unwrap();
+        let child = command.stdin(there.try_clone().unwrap()).stderr(there).stdout(Stdio::piped()).spawn().unwrap();
+        drop(command);
+        // It ends with an error once the program has let go of the terminal.
+        let mut shown = Vec::new();
+        let _ = here.read_to_end(&mut shown);
+        let code = child.wait_with_output().unwrap().status.code();
+        (code, String::from_utf8_lossy(&shown).into_owned())
+    };
+
+    let (code, shown) = deploy(b"shop\nweb mailer\n");
+    assert_eq!(code, Some(0), "{shown}");
+    assert_eq!(shown.matches("Which of them should run? [web] ").count(), 2, "{shown}");
+    assert!(shown.contains("\"shop\" is none of them"), "{shown}");
+    assert!(!shown.contains("--app <name>"), "the question says it: {shown}");
+    let reqs = mock.requests();
+    assert_eq!(body(&reqs[1]), json!({"source": {"type": "git"}}));
+    assert_eq!(body(&reqs[4]), json!({"source": {"type": "git"}, "apps": ["web", "mailer"]}));
+
+    // Ctrl-D: nobody answers.
+    let (code, shown) = deploy(b"\x04");
+    assert_eq!(code, Some(1), "{shown}");
+    assert_eq!(mock.requests().len(), 10, "{shown}");
+}
+
 #[test]
 fn mcp_lists_the_apps_of_a_repository_and_takes_the_answer() {
     let mock = Mock::start(vec![
