@@ -13,7 +13,7 @@ use super::databases::parse;
 use super::models::{Actor, Items};
 use super::url::id_segment;
 use super::{Change, Client, Json, Method, RequestOptions};
-use crate::error::Result;
+use crate::error::{Error, Result};
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
@@ -96,6 +96,14 @@ pub(super) fn addon_path(addon_id: &str, rest: &str) -> Result<String> {
     Ok(format!("/v1/addons/{}{rest}", id_segment("add-on", addon_id)?))
 }
 
+/// The refusals that somebody meets who adds something, with what helps then.
+fn not_added(error: Error) -> Error {
+    error
+        .with_hint_for("not_in_preview", "A new preview gets what production has: add it there.")
+        .with_hint_for("addon_limit_reached", "Remove one that nobody needs, or give what is left to a new project.")
+        .with_hint_for("name_taken", "Another name helps: --name (in a tool call: name).")
+}
+
 /// The server asks the registries about its images before it answers.
 fn slowly(reason: Option<&str>) -> RequestOptions<'_> {
     RequestOptions { reason, timeout: Some(LOOKUP_TIMEOUT), ..RequestOptions::default() }
@@ -112,7 +120,8 @@ impl Client {
     /// What adding it would create, and what it would give. Creates nothing.
     pub fn check_addon(&self, environment_id: &str, source: &AppSource, wish: &AddonWish) -> Result<Json<AppCheck>> {
         let body = Value::Object(wish.body(source));
-        parse(self.send_with(Method::Post, &environment_path(environment_id, "/check")?, Some(&body), &slowly(None))?)
+        let path = environment_path(environment_id, "/check")?;
+        parse(self.send_with(Method::Post, &path, Some(&body), &slowly(None)).map_err(not_added)?)
     }
 
     pub fn add_addon(
@@ -123,7 +132,8 @@ impl Client {
         reason: Option<&str>,
     ) -> Result<Change<Json<Addon>>> {
         let body = Value::Object(wish.body(source));
-        self.change_json(Method::Post, &environment_path(environment_id, "")?, Some(&body), &slowly(reason))
+        let path = environment_path(environment_id, "")?;
+        self.change_json(Method::Post, &path, Some(&body), &slowly(reason)).map_err(not_added)
     }
 
     /// New answers restart it. Another name for a variable restarts nothing.
@@ -136,6 +146,7 @@ impl Client {
     ) -> Result<Change<Json<Addon>>> {
         let body = Value::Object(wish.body(source));
         self.change_json(Method::Patch, &addon_path(addon_id, "")?, Some(&body), &slowly(reason))
+            .map_err(|e| e.with_hint_for("not_in_preview", "What previews get is said at the add-on of production."))
     }
 
     /// The catalogue's newest version. With nothing newer it is the same once more.

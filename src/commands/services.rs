@@ -1,6 +1,8 @@
 //! `services ...` and `cron ...`: definitions belong to the project, what runs
 //! belongs to the environment (`contract/compute.md`, "Services").
 
+use std::collections::BTreeSet;
+
 use serde_json::{Map, Value, json};
 
 use super::Ctx;
@@ -126,8 +128,15 @@ fn on_environment(ctx: &Ctx, client: &Client, label: &str, env_id: &str, cmd: Se
         ServicesCmd::List { .. } => {
             let services = client.environment_services(env_id)?;
             ctx.show(&services, |list| {
-                let rows: Vec<Vec<String>> = list.data.iter().map(runtime_row).collect();
-                ctx.out.table(&["name", "kind", "status", "replicas", "cpu", "memory", "tier", "url"], &rows);
+                let mut columns = vec!["name", "kind", "status", "replicas", "cpu", "memory", "tier", "url"];
+                let mut rows: Vec<Vec<String>> = list.data.iter().map(runtime_row).collect();
+                if list.data.iter().any(|s| s.addon.is_some()) {
+                    columns.insert(1, "add-on");
+                    for (row, s) in rows.iter_mut().zip(&list.data) {
+                        row.insert(1, s.addon.as_ref().map(|addon| addon.name.clone()).unwrap_or_default());
+                    }
+                }
+                ctx.out.table(&columns, &rows);
             });
         }
         ServicesCmd::Show { name } => {
@@ -191,12 +200,17 @@ fn on_environment(ctx: &Ctx, client: &Client, label: &str, env_id: &str, cmd: Se
             } else {
                 let services = client.environment_services(env_id)?.value.data;
                 let mut ids = Vec::new();
+                let mut of = BTreeSet::new();
                 for name in &names {
                     let found = services.iter().find(|s| &s.service_name == name || &s.service_id == name);
                     let Some(found) = found else {
                         return Err(Error::not_found(format!("service {name:?} not found in {label}")));
                     };
                     ids.push(found.service_id.clone());
+                    of.insert(found.addon.as_ref().map(|addon| addon.name.as_str()));
+                }
+                if of.len() > 1 {
+                    return Err(Error::usage("an add-on restarts alone: name its services without others"));
                 }
                 ids
             };
@@ -352,6 +366,9 @@ fn runtime_fields(s: &ServiceRuntime) -> Vec<(&'static str, String)> {
         ("Status", status_text(s)),
         ("Tier", s.tier.clone()),
     ];
+    if let Some(addon) = &s.addon {
+        fields.push(("Add-on", addon.name.clone()));
+    }
     if let Some(url) = &s.url {
         fields.push(("URL", url.clone()));
     }

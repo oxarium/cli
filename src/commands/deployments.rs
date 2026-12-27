@@ -32,7 +32,7 @@ pub fn run(ctx: &Ctx, cmd: DeploymentsCmd) -> Result<Exit> {
                 for line in progress::plan_lines(d) {
                     ctx.out.line(&line);
                 }
-                if let Some(hint) = d.status_message.as_deref().and_then(progress::failure_hint) {
+                if let Some(hint) = progress::failure_hint(d) {
                     ctx.out.note(&format!("hint: {hint}"));
                 }
             });

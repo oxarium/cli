@@ -127,9 +127,20 @@ pub struct Variable {
     /// Written by the platform (e.g. `DATABASE_URL`); users cannot set or delete it.
     #[serde(default)]
     pub managed: bool,
+    /// The add-on that gives it.
+    #[serde(default)]
+    pub addon: Option<AddonRef>,
     #[serde(default)]
     pub updated_at: String,
     pub updated_by: Option<Actor>,
+}
+
+/// The add-on that something belongs to (`contract/addons.md`).
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct AddonRef {
+    /// Its name in the project.
+    pub name: String,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -645,6 +656,8 @@ pub struct ServiceRuntime {
     pub service_id: String,
     pub service_name: String,
     #[serde(default)]
+    pub addon: Option<AddonRef>,
+    #[serde(default)]
     pub kind: String,
     /// `container` or `static`.
     #[serde(default)]
@@ -783,6 +796,12 @@ pub struct Deployment {
     pub id: String,
     #[serde(default)]
     pub number: u64,
+    /// The add-on that it is of, and not of the project's own services.
+    #[serde(default)]
+    pub addon: Option<AddonRef>,
+    /// Of a preview's first one: the add-ons that it waits for, and then those that it went on without.
+    #[serde(default)]
+    pub awaited_addons: Option<Vec<AddonRef>>,
     #[serde(default)]
     pub project_id: String,
     #[serde(default)]

@@ -169,6 +169,9 @@ pub fn fields(addon: &Addon) -> Vec<(&'static str, String)> {
     if addon.memory_mb.is_some() {
         fields.push(("Memory", memory_text(addon)));
     }
+    // Not in the list of the environment's deployments, so its number names nothing there.
+    let deployment = addon.latest_deployment.as_ref().map(|newest| &newest.id).or(addon.deployment_id.as_ref());
+    fields.extend(deployment.map(|id| ("Deployment", id.clone())));
     let by = addon.added_by.as_ref().map(|by| format!(" by {}", by.label())).unwrap_or_default();
     fields.push(("Added", format!("{}{by}", short_time(&addon.added_at))));
     if let Some(until) = &addon.purge_at {

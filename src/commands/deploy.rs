@@ -190,7 +190,7 @@ fn report(ctx: &Ctx, client: &Client, d: &Deployment, exit: Exit, approval_url: 
             for line in progress::failure_lines(d) {
                 ctx.out.warn(&line);
             }
-            if let Some(hint) = d.status_message.as_deref().and_then(progress::failure_hint) {
+            if let Some(hint) = progress::failure_hint(d) {
                 ctx.out.note(&format!("hint: {hint}"));
             }
         }
@@ -208,6 +208,8 @@ pub fn deployment_fields(d: &Deployment) -> Vec<(&'static str, String)> {
     if let Some(detail) = &d.status_detail {
         fields.push(("Detail", detail.lines().next().unwrap_or_default().to_owned()));
     }
+    fields.extend(d.addon.iter().map(|addon| ("Of the add-on", addon.name.clone())));
+    fields.extend(progress::addons_text(d).map(|text| ("Add-ons", text)));
     let source = match (&d.source.reuse, d.source.kind.as_str()) {
         (Some(reuse), _) => format!("{} ({reuse})", d.source.kind),
         (None, kind) => kind.to_owned(),

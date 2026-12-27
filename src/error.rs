@@ -332,8 +332,9 @@ impl Error {
             }
             "rate_limited" => "Too many requests; wait and retry.".to_owned(),
             "variable_managed" => format!(
-                "This variable is written by the platform (the environment's database) and cannot be set or \
-                 deleted. To change the password in it, run `{bin} db rotate --role app` (or migration)."
+                "This variable is written by the platform (the environment's database, or an add-on) and cannot be \
+                 set or deleted. To change the database's password in it, run `{bin} db rotate --role app` (or \
+                 migration); `{bin} addons rename` gives what an add-on writes another name."
             ),
             "database_exists" => format!("The environment already has a database: `{bin} db info`."),
             "database_busy" => {

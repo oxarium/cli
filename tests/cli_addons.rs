@@ -373,6 +373,55 @@ fn an_update_takes_what_is_newer() {
 }
 
 #[test]
+fn what_belongs_to_one_is_said_elsewhere_too() {
+    let id = |n: u8| format!("0193b5e0-7c1a-7d2e-9f00-0000000000d{n}");
+    let service = |n: u8, name: &str, addon: Value| {
+        json!({"service_id": id(n), "service_name": name, "kind": "worker", "tier": "free", "status": "running",
+               "replicas": 1, "resources": {"cpu_millis": 250, "memory_bytes": 268_435_456}, "public": false,
+               "instances": [], "addon": addon})
+    };
+    let redis = || json!({"id": ADDON, "name": "redis"});
+    let services = || {
+        list(json!([service(1, "web", Value::Null), service(2, "redis", redis()), service(3, "redis-worker", redis())]))
+    };
+    let variable = |key: &str, managed: bool, addon: Value| -> Value {
+        json!({"key": key, "managed": managed, "addon": addon, "updated_at": "2026-12-27T08:00:00Z",
+               "updated_by": null})
+    };
+    let variables = |all: &[Value]| list(json!(all));
+    let mock = Mock::start(vec![
+        ok(environments()),
+        services(),
+        ok(environments()),
+        services(),
+        ok(environments()),
+        services(),
+        (202, vec![], json!({"id": DEPLOYMENT}).to_string()),
+        ok(environments()),
+        variables(&[variable("REDIS_URL", true, redis()), variable("API_KEY", false, Value::Null)]),
+        ok(environments()),
+        variables(&[variable("DATABASE_URL", true, Value::Null)]),
+    ]);
+    let sb = mock.sandbox();
+    let out = run(&sb, &["services", "list"]);
+    out.expect(0);
+    assert!(out.stdout.contains("ADD-ON") && out.stdout.contains("redis-worker  redis   worker"), "{}", out.stdout);
+    let out = run(&sb, &["services", "restart", "web", "redis"]);
+    out.expect(2);
+    assert!(out.stderr.contains("an add-on restarts alone"), "{}", out.stderr);
+    run(&sb, &["services", "restart", "redis", "redis-worker"]).expect(0);
+    let restart = ("POST /restart".to_owned(), json!({"service_ids": [id(2), id(3)]}));
+    assert!(sent(&mock).contains(&restart), "{:?}", sent(&mock));
+    let out = run(&sb, &["vars", "list"]);
+    out.expect(0);
+    assert!(out.stdout.contains("REDIS_URL  add-on redis"), "{}", out.stdout);
+    assert!(out.stderr.contains("`oxa addons rename`") && !out.stderr.contains("db rotate"), "{}", out.stderr);
+    let out = run(&sb, &["vars", "list"]);
+    out.expect(0);
+    assert!(out.stderr.contains("`oxa db rotate`") && !out.stderr.contains("addons"), "{}", out.stderr);
+}
+
+#[test]
 fn its_backups_are_those_of_an_app() {
     let backup = json!({
         "id": BACKUP, "why": "night", "state": "done", "deployment_id": null, "created_at": "2026-12-26T03:10:00Z",

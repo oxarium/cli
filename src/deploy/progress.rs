@@ -47,8 +47,31 @@ pub fn status_text(status: &str) -> &'static str {
     }
 }
 
-/// What to do about a failure, by `status_message`.
-pub fn failure_hint(message: &str) -> Option<&'static str> {
+/// What to do about a deployment that failed.
+pub fn failure_hint(d: &Deployment) -> Option<String> {
+    let message = d.status_message.as_deref()?;
+    let of_addon = d.addon.as_ref().and_then(|addon| addon_hint(message, &display(&addon.name)));
+    of_addon.or_else(|| hint(message).map(str::to_owned))
+}
+
+/// Where the one of an add-on needs other words than the project's own.
+fn addon_hint(message: &str, name: &str) -> Option<String> {
+    Some(match message {
+        "unhealthy" => format!(
+            "It did not pass its health check; what ran before keeps running. `oxa logs --service {name}` shows its \
+             output."
+        ),
+        "backup_failed" => format!(
+            "The backup before the update failed, so the add-on was left as it is. `oxa addons backups {name}` says \
+             why; `oxa addons update {name} --again --without-backup` updates without one."
+        ),
+        "restore_failed" => "The disks could not be brought back, so the add-on was left as it is.".to_owned(),
+        _ => return None,
+    })
+}
+
+/// By `status_message`.
+fn hint(message: &str) -> Option<&'static str> {
     Some(match message {
         "config_invalid" => "oxarium.toml was refused; the detail names the key.",
         "detection_failed" => {
@@ -86,10 +109,23 @@ pub fn failure_hint(message: &str) -> Option<&'static str> {
     })
 }
 
+/// What a preview's first deployment waits for, and then what it went on without.
+pub fn addons_text(d: &Deployment) -> Option<String> {
+    let names: Vec<String> = d.awaited_addons.iter().flatten().map(|addon| display(&addon.name)).collect();
+    let names = names.join(", ");
+    match d.status.as_str() {
+        _ if names.is_empty() => None,
+        "planned" => Some(format!("waiting for {names}, 5 minutes at most")),
+        "canceled" | "superseded" => None,
+        _ => Some(format!("went on without {names}")),
+    }
+}
+
 /// Remembers what was reported so that only changes are printed.
 #[derive(Debug, Default)]
 pub struct Progress {
     status: String,
+    addons: Option<String>,
     builds: BTreeMap<String, String>,
     planned: bool,
     release: String,
@@ -133,6 +169,11 @@ impl Progress {
             } else {
                 format!("status     {text}")
             });
+        }
+        let addons = addons_text(d);
+        if addons != self.addons {
+            lines.extend(addons.iter().map(|text| format!("add-ons    {text}")));
+            self.addons = addons;
         }
         lines
     }
@@ -387,9 +428,43 @@ mod tests {
             "approval_rejected",
             "approval_expired",
         ] {
-            assert!(failure_hint(message).is_some(), "{message}");
+            assert!(hint(message).is_some(), "{message}");
         }
-        assert!(failure_hint("internal").is_none());
+        assert!(hint("internal").is_none());
+    }
+
+    #[test]
+    fn a_hint_names_the_commands_of_an_add_on() {
+        let failed = |message: &str, addon: Value| {
+            let d = deployment(json!({"status": "failed", "status_message": message, "addon": addon}));
+            failure_hint(&d.value).unwrap_or_default()
+        };
+        let redis = || json!({"id": "a", "name": "redis"});
+        assert!(failed("backup_failed", redis()).contains("`oxa addons update redis --again --without-backup`"));
+        assert!(failed("backup_failed", Value::Null).contains("`oxa apps update --again --without-backup`"));
+        assert!(failed("unhealthy", redis()).contains("`oxa logs --service redis`"));
+        assert!(failed("unhealthy", Value::Null).contains("$PORT"));
+        assert_eq!(failed("insufficient_capacity", redis()), failed("insufficient_capacity", Value::Null));
+        assert!(failed("internal", redis()).is_empty());
+    }
+
+    #[test]
+    fn a_preview_says_what_it_waits_for() {
+        let mut progress = Progress::default();
+        let mut observe = |status: &str, addons: Value| {
+            progress.observe(&deployment(json!({"status": status, "awaited_addons": addons})).value)
+        };
+        let both = json!([{"id": "a", "name": "mysql"}, {"id": "b", "name": "redis"}]);
+        let one = json!([{"id": "b", "name": "redis"}]);
+        let waiting = "add-ons    waiting for mysql, redis, 5 minutes at most";
+        assert_eq!(observe("planned", both.clone()), ["status     planned", waiting]);
+        assert!(observe("planned", both).is_empty());
+        assert_eq!(observe("planned", one.clone()), ["add-ons    waiting for redis, 5 minutes at most"]);
+        let went_on = observe("releasing", one.clone());
+        assert_eq!(went_on.last().map(String::as_str), Some("add-ons    went on without redis"));
+        assert_eq!(observe("ready", one), ["status     ready"]);
+        // All of them run: nothing more to say.
+        assert_eq!(observe("ready", Value::Null), Vec::<String>::new());
     }
 
     #[test]

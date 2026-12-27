@@ -4,7 +4,7 @@
 //! a `.env` file, sent once, and never printed, logged or kept.
 //!
 //! Managed variables (`DATABASE_URL`, `DATABASE_MIGRATION_URL` of a managed
-//! database) are listed but read-only: the API answers 409 `variable_managed`
+//! database, and what an add-on gives) are listed but read-only: the API answers 409 `variable_managed`
 //! to a write, which is shown with a hint and never retried. `import` checks
 //! for managed keys before it sends anything.
 
@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use super::Ctx;
 use crate::api::url::{KEY_RULE, is_valid_key};
 use crate::api::{Change, Client};
+use crate::brand::BIN_NAME;
 use crate::cli::VarsCmd;
 use crate::dotenv;
 use crate::error::{Error, Exit, Result};
@@ -54,15 +55,24 @@ pub fn run(ctx: &Ctx, cmd: VarsCmd) -> Result<Exit> {
                     .iter()
                     .map(|v| {
                         let by = v.updated_by.as_ref().map(|a| a.label()).unwrap_or_default();
-                        let managed = if v.managed { "database" } else { "" };
-                        vec![v.key.clone(), managed.to_owned(), short_time(&v.updated_at), by]
+                        let managed = match &v.addon {
+                            Some(addon) => format!("add-on {}", addon.name),
+                            None if v.managed => "database".to_owned(),
+                            None => String::new(),
+                        };
+                        vec![v.key.clone(), managed, short_time(&v.updated_at), by]
                     })
                     .collect();
                 ctx.out.table(&["key", "managed", "updated", "updated by"], &rows);
-                if list.data.iter().any(|v| v.managed) {
+                let some = |of_addon: bool| list.data.iter().any(|v| v.managed && v.addon.is_some() == of_addon);
+                if some(false) {
                     ctx.out.note(&format!(
-                        "Managed variables are written by the platform; `{} db rotate` changes their password.",
-                        crate::brand::BIN_NAME
+                        "Managed variables are written by the platform; `{BIN_NAME} db rotate` changes their password."
+                    ));
+                }
+                if some(true) {
+                    ctx.out.note(&format!(
+                        "Those of an add-on belong to it: `{BIN_NAME} addons rename` gives them other names."
                     ));
                 }
             });

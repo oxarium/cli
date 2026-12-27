@@ -271,13 +271,12 @@ pub fn deployment_value(d: &Json<Deployment>, approval_url: Option<&str>) -> Val
         }
         "ready" => json!({ "status": "ready", "applied": true, "deployment": d.raw }),
         "failed" | "canceled" | "superseded" => {
-            let hint = dep.status_message.as_deref().and_then(progress::failure_hint);
             json!({
                 "status": dep.status,
                 "applied": false,
                 "reason": dep.status_message,
                 "detail": dep.status_detail,
-                "hint": hint,
+                "hint": progress::failure_hint(dep),
                 "deployment": d.raw,
             })
         }
