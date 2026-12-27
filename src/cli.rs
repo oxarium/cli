@@ -662,6 +662,10 @@ pub struct DeployArgs {
     /// --compose: run this Postgres of the file as a container of its own, not on the one that the apps share
     #[arg(long, value_name = "SERVICE", requires = "file")]
     pub own_database: Vec<String>,
+    /// Begin with empty disks where a lost server took those of the services with it [default: the newest backup comes
+    /// back first]
+    #[arg(long, conflicts_with = "file")]
+    pub empty_disks: bool,
     /// The project directory [default: the linked directory, else the working directory]
     #[arg(long, value_name = "PATH")]
     pub dir: Option<PathBuf>,
@@ -810,6 +814,9 @@ pub enum ServicesCmd {
     Restart {
         /// Service names
         names: Vec<String>,
+        /// Begin with empty disks where a lost server took those of the services with it
+        #[arg(long)]
+        empty_disks: bool,
     },
     /// Change replicas, resources, sleep or public access of a service in the environment
     Scale {
@@ -2489,6 +2496,7 @@ mod tests {
         assert_eq!(kind(&["apps", "update", "--web", "app:80"]), ErrorKind::MissingRequiredArgument);
         assert_eq!(kind(&["deploy", "--compose", ".", "--build", "local"]), ErrorKind::ArgumentConflict);
         assert_eq!(kind(&["deploy", "--own-database", "db"]), ErrorKind::MissingRequiredArgument);
+        assert_eq!(kind(&["deploy", "--compose", ".", "--empty-disks"]), ErrorKind::ArgumentConflict);
         assert!(parse(&["deploy", "--compose", ".", "--set", "A=b", "--own-database", "db", "--no-wait"]).is_ok());
     }
 

@@ -111,6 +111,7 @@ fn their_backups_are_those_of_production() {
         with_a_preview(),
         ok(environments()),
         problem(404, "not_found"),
+        backups(json!({"databases": [{"service": "db", "backed_up": false, "reason": "elsewhere"}]})),
     ]);
     let sb = mock.sandbox();
     let out = sb.run(&args(&["disks", "backups"]), "");
@@ -124,15 +125,15 @@ fn their_backups_are_those_of_production() {
     let out = sb.run(&args(&["disks", "backup", "--env", "production"]), "");
     out.expect(0);
     assert!(out.stderr.contains("the project goes on. `oxa disks backups` shows it."), "{}", out.stderr);
-    // A preview has none, and an app has more in its own.
+    // A preview has none, and those of an app are called so.
     let out = sb.run(&args(&["disks", "backups", "--env", "preview-1"]), "");
     out.expect(2);
     assert!(out.stderr.contains("they end with it"), "{}", out.stderr);
-    let out = sb.run(&args(&["disks", "restore", BACKUP, "--yes"]), "");
-    out.expect(4);
-    assert!(out.stderr.contains("`oxa apps backups`"), "{}", out.stderr);
+    let out = sb.run(&args(&["disks", "backups"]), "");
+    out.expect(0);
+    assert!(out.stderr.contains("The app's database is not in them."), "{}", out.stderr);
     let (disks, page) = ("GET /v1/environments/E/disks", "GET /v1/projects/P/app/backups");
-    assert_eq!(sent(&mock), [disks, page, disks, page, "POST /v1/projects/P/app/backups", disks]);
+    assert_eq!(sent(&mock), [disks, page, disks, page, "POST /v1/projects/P/app/backups", disks, page]);
 }
 
 #[test]
@@ -157,9 +158,68 @@ fn a_restore_says_that_the_database_stays() {
 }
 
 #[test]
+fn after_a_lost_server() {
+    fn service(name: &str, message: Value) -> Value {
+        json!({"service_id": BACKUP, "service_name": name, "status": "failed", "status_message": message})
+    }
+    let services =
+        json!([service("web", json!("image_lost")), service("jobs", json!("disk_lost")), service("api", Value::Null)]);
+    let failed = json!({"id": DEPLOYMENT, "number": 7, "project_id": PROJECT, "environment_id": ENV, "status": "failed",
+                        "status_message": "restore_failed",
+                        "status_detail": "the disk `web/data` went with a lost server, and there is no backup of it."});
+    let mut planned = failed.clone();
+    planned["status"] = json!("planned");
+    let mock = Mock::start(vec![
+        ok(environments()),
+        list(services.clone()),
+        ok(environments()),
+        ok(failed),
+        ok(environments()),
+        (201, vec![], planned.to_string()),
+        ok(environments()),
+        list(services),
+        (204, vec![], String::new()),
+        ok(environments()),
+        problem(409, "disks_lost"),
+    ]);
+    let sb = mock.sandbox();
+    let here = |what: &[&'static str]| [what, &HERE, &["--env", "production"]].concat();
+    let out = sb.run(&here(&["services", "list"]), "");
+    out.expect(0);
+    for want in
+        ["The image of web went with a lost server. `oxa deploy` builds it", "`oxa disks backups` shows how far"]
+    {
+        assert!(out.stderr.contains(want), "{want}: {}", out.stderr);
+    }
+    let out = sb.run(&here(&["deployments", "show", DEPLOYMENT]), "");
+    assert!(out.all_output().contains("`oxa deploy --empty-disks` begins with empty ones"), "{}", out.all_output());
+    let image = format!("r.example/p/web@sha256:{}", "a".repeat(64));
+    let deploy = ["deploy", "--image", image.as_str(), "--empty-disks", "--no-wait", "--env", "production"];
+    sb.run(&args(&deploy), "").expect(0);
+    sb.run(&here(&["services", "restart", "web", "--empty-disks"]), "").expect(0);
+    let out = sb.run(&here(&["services", "restart"]), "");
+    out.expect(5);
+    assert!(out.stderr.contains("With --empty-disks it starts with empty ones."), "{}", out.stderr);
+    let requests = mock.requests();
+    let body = |at: usize| serde_json::from_str::<Value>(&requests[at].body).unwrap();
+    assert_eq!((&body(5)["empty_disks"], &body(5)["source"]["images"]["web"]), (&json!(true), &json!(image)));
+    assert_eq!(body(8), json!({"service_ids": [BACKUP], "empty_disks": true}));
+    assert_eq!(body(10), json!({}));
+}
+
+#[test]
 fn what_an_agent_is_told() {
     let gone = disk("web/data", json!({"lost_at": "2026-12-27T14:00:00Z"}));
-    let mock = Mock::start(vec![ok(environments()), list(json!([gone])), ok(environments()), list(json!([]))]);
+    let planned =
+        json!({"id": DEPLOYMENT, "number": 7, "project_id": PROJECT, "environment_id": ENV, "status": "planned"});
+    let mock = Mock::start(vec![
+        ok(environments()),
+        list(json!([gone])),
+        ok(environments()),
+        list(json!([])),
+        ok(environments()),
+        (201, vec![], planned.to_string()),
+    ]);
     let sb = mock.sandbox();
     let mut client = McpClient::start(&sb);
     client.initialize("2025-06-18");
@@ -172,4 +232,9 @@ fn what_an_agent_is_told() {
     assert!(notes[1].contains("The project's database is not in them."), "{notes:?}");
     let result = client.call("disks_list", json!({"project": PROJECT, "environment": "production"}));
     assert!(structured(&result)["notes"][0].as_str().unwrap().starts_with("No service of production has a disk."));
+    let images = json!({"web": format!("r.example/p/web@sha256:{}", "a".repeat(64))});
+    let wanted = json!({"project": PROJECT, "environment": "production", "images": images, "empty_disks": true});
+    assert_eq!(structured(&client.call("deploy_create", wanted))["status"], "in_progress");
+    let sent: Value = serde_json::from_str(&mock.requests()[5].body).unwrap();
+    assert_eq!(sent, json!({"empty_disks": true, "source": {"type": "images", "images": images}}));
 }

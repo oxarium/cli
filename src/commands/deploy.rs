@@ -329,12 +329,21 @@ fn destination(ctx: &Ctx, session: &Session, args: &DeployArgs) -> Result<(Proje
 
 /// The request without its source.
 fn request(dir: &Path, args: &DeployArgs) -> Map<String, Value> {
-    let mut request = Map::new();
+    let mut request = asked_for(args);
     if let Some(git) = git_info(dir, args) {
         request.insert("git".to_owned(), git);
     }
+    request
+}
+
+/// What the arguments ask for, wherever the code comes from.
+fn asked_for(args: &DeployArgs) -> Map<String, Value> {
+    let mut request = Map::new();
     if let Some(branch) = &args.preview {
         request.insert("preview".to_owned(), json!({ "branch": branch }));
+    }
+    if args.empty_disks {
+        request.insert("empty_disks".to_owned(), json!(true));
     }
     request
 }
@@ -358,10 +367,8 @@ fn deploy_repository(ctx: &Ctx, args: &DeployArgs) -> Result<Exit> {
     let session = ctx.session()?;
     let client = &session.client;
     let (project, env) = destination(ctx, &session, args)?;
-    let mut request = Map::from_iter([("source".to_owned(), source)]);
-    if let Some(branch) = &args.preview {
-        request.insert("preview".to_owned(), json!({ "branch": branch }));
-    }
+    let mut request = asked_for(args);
+    request.insert("source".to_owned(), source);
     say_where(ctx, "the linked repository", &project, &env, args);
     let created = client.create_deployment(&env.id, &Value::Object(request), ctx.reason())?;
     finish(ctx, client, create::without_upload(created), &args.wait)

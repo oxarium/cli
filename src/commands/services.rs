@@ -10,7 +10,7 @@ use super::deploy::{find_service, label, target};
 use crate::api::compute::RuntimeUpdate;
 use crate::api::models::{Service, ServiceRuntime};
 use crate::api::{Change, Client};
-use crate::brand;
+use crate::brand::BIN_NAME;
 use crate::cli::{CronCmd, ServicesCmd};
 use crate::deploy::is_service_name;
 use crate::error::{Error, Exit, Result};
@@ -78,7 +78,7 @@ pub fn run(ctx: &Ctx, cmd: ServicesCmd) -> Result<Exit> {
             let service = client.create_service(&project.id, &Value::Object(body), ctx.reason())?;
             ctx.show(&service, |s| {
                 ctx.out.success(&format!("Created {} service {} ({})", display(&s.kind), display(&s.name), s.id));
-                ctx.out.note(&format!("It runs after the next deployment: `{} deploy`.", brand::BIN_NAME));
+                ctx.out.note(&format!("It runs after the next deployment: `{BIN_NAME} deploy`."));
             });
         }
         ServicesCmd::Update { name, root, .. } => {
@@ -137,6 +137,9 @@ fn on_environment(ctx: &Ctx, client: &Client, label: &str, env_id: &str, cmd: Se
                     }
                 }
                 ctx.out.table(&columns, &rows);
+                for note in list.data.iter().filter_map(lost_note) {
+                    ctx.out.note(&note);
+                }
             });
         }
         ServicesCmd::Show { name } => {
@@ -194,7 +197,7 @@ fn on_environment(ctx: &Ctx, client: &Client, label: &str, env_id: &str, cmd: Se
                 }
             }
         }
-        ServicesCmd::Restart { names } => {
+        ServicesCmd::Restart { names, empty_disks } => {
             let ids = if names.is_empty() {
                 Vec::new()
             } else {
@@ -214,7 +217,9 @@ fn on_environment(ctx: &Ctx, client: &Client, label: &str, env_id: &str, cmd: Se
                 }
                 ids
             };
-            client.restart(env_id, &ids, ctx.reason())?;
+            client
+                .restart(env_id, &ids, empty_disks, ctx.reason())
+                .map_err(|e| e.with_hint_for("disks_lost", "With --empty-disks it starts with empty ones."))?;
             if !ctx.out.is_json() {
                 let what = if names.is_empty() { "every service".to_owned() } else { display(&names.join(", ")) };
                 ctx.out.success(&format!("Restarting {what} in {}", display(label)));
@@ -286,7 +291,7 @@ pub fn cron(ctx: &Ctx, cmd: CronCmd) -> Result<Exit> {
                         ));
                         ctx.out.note(&format!(
                             "`{bin} cron runs {name}` shows how it ended; `{bin} logs --service {name}` its output.",
-                            bin = brand::BIN_NAME,
+                            bin = BIN_NAME,
                             name = display(&service.service_name)
                         ));
                     }
@@ -342,6 +347,26 @@ fn status_text(s: &ServiceRuntime) -> String {
         None if s.ended => "done".to_owned(),
         None => s.status.clone(),
     }
+}
+
+/// What becomes of a service when a lost server took its image or its disks with it.
+fn lost_note(s: &ServiceRuntime) -> Option<String> {
+    let name = display(&s.service_name);
+    let backups = match &s.addon {
+        Some(addon) => format!("{BIN_NAME} addons backups {}", display(&addon.name)),
+        None => format!("{BIN_NAME} disks backups"),
+    };
+    Some(match s.status_message.as_deref()? {
+        "image_lost" => format!(
+            "The image of {name} went with a lost server. `{BIN_NAME} deploy` builds it again, and brings back the \
+             newest backup of its disks if it has some."
+        ),
+        "disk_lost" => format!(
+            "The disks of {name} went with a lost server. It starts by itself when the newest backup of them is back; \
+             `{backups}` shows how far that is."
+        ),
+        _ => return None,
+    })
 }
 
 fn runtime_row(s: &ServiceRuntime) -> Vec<String> {

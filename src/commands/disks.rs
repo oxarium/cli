@@ -49,7 +49,10 @@ fn with_backups(ctx: &Ctx, run: impl FnOnce(&Ctx, &Client, &Of) -> Result<Exit>)
     if !env.is_production() {
         return Err(Error::usage("the disks of a preview are not backed up: they end with it"));
     }
-    // An app answers this one with where its own are: its backups have its databases, too.
-    session.client.disks(&env.id)?;
-    run(ctx, &session.client, &Of::Services { project_id: project.id })
+    let of = match session.client.disks(&env.id) {
+        // It is an app: its backups have its databases, too.
+        Err(error) if error.code() == "not_found" => Of::App { project_id: project.id },
+        disks => disks.map(|_| Of::Services { project_id: project.id })?,
+    };
+    run(ctx, &session.client, &of)
 }

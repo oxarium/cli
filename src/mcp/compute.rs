@@ -63,6 +63,9 @@ pub struct DeployCreateArgs {
     pub directory: Option<String>,
     /// Deploy to this Git branch's preview environment (created when missing) instead of `environment`.
     pub preview_branch: Option<String>,
+    /// true: begin with empty disks where a lost server took those of the services with it. Default false: the newest
+    /// backup comes back first, and the deployment waits for it. Ask the user before you pass it.
+    pub empty_disks: Option<bool>,
     /// Wait up to this many seconds (max 120) for the deployment to finish or to be held. Default 0.
     #[schemars(range(min = 0, max = 120))]
     pub wait_seconds: Option<u64>,
@@ -415,13 +418,17 @@ impl Backend {
             (None, Some(environment)) => self.resolver()?.environment(&project, Some(environment))?,
             (None, None) => return Err(Error::invalid("pass environment (or preview_branch)")),
         };
+        let mut request = Map::new();
+        if let Some(branch) = &args.preview_branch {
+            request.insert("preview".to_owned(), json!({ "branch": branch }));
+        }
+        if args.empty_disks == Some(true) {
+            request.insert("empty_disks".to_owned(), json!(true));
+        }
         if from_git {
             let branch = args.branch.as_deref().or(args.preview_branch.as_deref());
             let source = create::repository_source(branch, args.commit.as_deref());
-            let mut request = Map::from_iter([("source".to_owned(), source)]);
-            if let Some(branch) = &args.preview_branch {
-                request.insert("preview".to_owned(), json!({ "branch": branch }));
-            }
+            request.insert("source".to_owned(), source);
             let created = client.create_deployment(&env.id, &Value::Object(request), args.reason.as_deref())?;
             return self.settle(client, create::without_upload(created), args.wait_seconds);
         }
@@ -431,9 +438,7 @@ impl Backend {
         {
             return Err(Error::invalid(format!("{} is not a directory", dir.display())));
         }
-        let mut request = Map::new();
         if let Some(branch) = &args.preview_branch {
-            request.insert("preview".to_owned(), json!({ "branch": branch }));
             request.insert("git".to_owned(), json!({ "branch": branch }));
         }
         let project_files = match &dir {

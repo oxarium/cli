@@ -44,14 +44,16 @@ pub fn notes(disks: &[Disk], production: bool, reader: Reader) -> Vec<String> {
     };
     let mut notes = Vec::new();
     if let Some(lost) = named(|disk| disk.lost_at.is_some() && disk.in_use) {
-        let backups = match reader {
-            Reader::Person => format!("`{BIN_NAME} disks backups`"),
-            Reader::Agent => "apps_backups".to_owned(),
+        let (backups, empty) = match reader {
+            Reader::Person => (format!("`{BIN_NAME} disks backups`"), format!("`{BIN_NAME} deploy --empty-disks`")),
+            Reader::Agent => {
+                ("apps_backups".to_owned(), "After asking the user: deploy_create with empty_disks".to_owned())
+            }
         };
         notes.push(if production {
             format!(
                 "Lost with a server: {lost}. The newest backup comes back by itself or with the next deployment; \
-                 {backups} shows how far it is."
+                 {backups} shows how far it is. {empty} begins with empty ones instead."
             )
         } else {
             format!("Lost with a server: {lost}. The next deployment of this preview begins with empty disks.")
@@ -120,6 +122,7 @@ mod tests {
             "{person}"
         );
         assert!(person.contains("`oxa disks backups` shows how far it is"), "{person}");
+        assert!(person.ends_with("`oxa deploy --empty-disks` begins with empty ones instead."), "{person}");
         assert!(said(&gone, true, Reader::Agent).contains("apps_backups shows how far it is"));
         assert!(said(&gone, false, Reader::Person).ends_with("of this preview begins with empty disks."));
         // Nothing waits for one that is lost and that nothing uses.

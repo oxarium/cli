@@ -103,7 +103,10 @@ fn hint(message: &str) -> Option<&'static str> {
             "The backup before the update failed, so the app was left as it is. `oxa apps backups` says why; `oxa apps \
              update --again --without-backup` updates without one."
         }
-        "restore_failed" => "The disks could not be brought back, so the app was left as it is.",
+        "restore_failed" => {
+            "The disks could not be brought back, so everything was left as it is. Where a lost server took them with \
+             it, `oxa deploy --empty-disks` begins with empty ones; for an app it is `oxa apps update --empty-disks`."
+        }
         "approval_rejected" => "A human rejected the release; nothing changed in the environment.",
         "approval_expired" => "Nobody decided in time; nothing changed in the environment. Deploy again to ask again.",
         _ => return None,

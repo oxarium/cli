@@ -177,13 +177,26 @@ impl Client {
         self.change_empty(Method::Post, &runtime_path(environment_id, service_id, "/runs")?, None, reason)
     }
 
-    /// Rolling restart with the same images; every service when `service_ids` is empty.
-    pub fn restart(&self, environment_id: &str, service_ids: &[String], reason: Option<&str>) -> Result<()> {
+    /// Rolling restart with the same images; every service when `service_ids` is empty. `empty_disks`: those that went
+    /// with a lost server begin empty.
+    pub fn restart(
+        &self,
+        environment_id: &str,
+        service_ids: &[String],
+        empty_disks: bool,
+        reason: Option<&str>,
+    ) -> Result<()> {
         for id in service_ids {
             id_segment("service", id)?;
         }
-        let body = if service_ids.is_empty() { json!({}) } else { json!({ "service_ids": service_ids }) };
-        self.send(Method::Post, &env_path(environment_id, "/restart")?, Some(&body), reason).map(drop)
+        let mut body = Map::new();
+        if !service_ids.is_empty() {
+            body.insert("service_ids".to_owned(), json!(service_ids));
+        }
+        if empty_disks {
+            body.insert("empty_disks".to_owned(), json!(true));
+        }
+        self.send(Method::Post, &env_path(environment_id, "/restart")?, Some(&Value::Object(body)), reason).map(drop)
     }
 
     // ------------------------------------------------------------ deployments
