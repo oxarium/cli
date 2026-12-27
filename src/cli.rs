@@ -657,6 +657,10 @@ pub struct DeployArgs {
     /// or --git-branch, or --git-sha
     #[arg(long, conflicts_with_all = ["image", "build", "file", "dir", "pull_request"])]
     pub from_git: bool,
+    /// Of several apps in one repository, one that runs: a deployment that found them lists their names. Each becomes a
+    /// service of its own; repeat it for more
+    #[arg(long, value_name = "NAME", conflicts_with_all = ["image", "build", "file"])]
+    pub app: Vec<String>,
     #[command(flatten)]
     pub compose: ComposeArgs,
     /// --compose: run this Postgres of the file as a container of its own, not on the one that the apps share

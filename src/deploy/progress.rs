@@ -6,7 +6,8 @@ use std::time::{Duration, Instant};
 
 use crate::api::Json;
 use crate::api::models::{Deployment, DeploymentBuild, MigrationPlan};
-use crate::deploy::needs;
+use crate::deploy::choice;
+use crate::deploy::needs::{self, Reader};
 use crate::error::{Error, Exit, Result};
 use crate::output::format_bytes;
 use crate::sanitize::display;
@@ -50,6 +51,9 @@ pub fn status_text(status: &str) -> &'static str {
 
 /// What to do about a deployment that failed.
 pub fn failure_hint(d: &Deployment) -> Option<String> {
+    if let Some(which) = choice::hint(d, Reader::Person) {
+        return Some(which);
+    }
     let message = d.status_message.as_deref()?;
     let of_addon = d.addon.as_ref().and_then(|addon| addon_hint(message, &display(&addon.name)));
     of_addon.or_else(|| hint(message).map(str::to_owned))

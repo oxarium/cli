@@ -17,7 +17,7 @@ use crate::context::{ProjectRef, approvals_page};
 use crate::deploy::create::{self, Notice};
 use crate::deploy::needs::{self, Reader};
 use crate::deploy::progress::{self, Follow, Followed};
-use crate::deploy::{config, docker, image};
+use crate::deploy::{choice, config, docker, image, is_service_name};
 use crate::error::{ClientCode, Error, Exit, Result};
 use crate::output::short_time;
 use crate::sanitize::display;
@@ -192,11 +192,19 @@ fn report(ctx: &Ctx, client: &Client, d: &Deployment, exit: Exit, approval_url: 
             for line in progress::failure_lines(d) {
                 ctx.out.warn(&line);
             }
+            say_choice(ctx, d);
             if let Some(hint) = progress::failure_hint(d) {
                 ctx.out.note(&format!("hint: {hint}"));
             }
             say_missing(ctx, client, d);
         }
+    }
+}
+
+/// The apps that somebody chooses from, a line for each.
+pub fn say_choice(ctx: &Ctx, d: &Deployment) {
+    for app in choice::apps(d) {
+        ctx.out.line(&format!("found      {}", choice::text(app)));
     }
 }
 
@@ -260,6 +268,11 @@ pub fn run(ctx: &Ctx, args: DeployArgs) -> Result<Exit> {
         && !create::is_git_sha(sha)
     {
         return Err(Error::usage("--git-sha takes the full commit id (40 hex characters)"));
+    }
+    if let Some(name) = args.app.iter().find(|name| !is_service_name(name)) {
+        return Err(Error::usage(format!(
+            "--app {name:?}: it takes the name of an app that a deployment of this repository has listed, such as web"
+        )));
     }
     if let Some(file) = &args.file {
         return deploy_compose(ctx, &args, file);
@@ -345,6 +358,9 @@ fn asked_for(args: &DeployArgs) -> Map<String, Value> {
     }
     if args.empty_disks {
         request.insert("empty_disks".to_owned(), json!(true));
+    }
+    if !args.app.is_empty() {
+        request.insert("apps".to_owned(), json!(args.app));
     }
     request
 }

@@ -23,7 +23,7 @@ use crate::deploy::create::{self, Notice};
 use crate::deploy::migrations::{self, MigrationFile};
 use crate::deploy::needs::{self, Reader};
 use crate::deploy::progress::{self, Follow, Followed};
-use crate::deploy::{config, disks, image};
+use crate::deploy::{choice, config, disks, image};
 use crate::error::{Error, Exit, Result};
 
 /// Longest wait a tool call accepts; agents poll `deploy_status` after that.
@@ -59,6 +59,9 @@ pub struct DeployCreateArgs {
     pub branch: Option<String>,
     /// With from_git: the commit to deploy, its full id (40 hex characters).
     pub commit: Option<String>,
+    /// Of several apps in one repository, the names of those that run. A deployment that found them has failed with
+    /// detection_failed and lists them in `choice`. Each becomes a service of its own. Not with `images`.
+    pub apps: Option<Vec<String>>,
     /// Project directory with oxarium.toml and the source. Default: the linked directory.
     pub directory: Option<String>,
     /// Deploy to this Git branch's preview environment (created when missing) instead of `environment`.
@@ -280,7 +283,7 @@ pub fn deployment_value(d: &Json<Deployment>, approval_url: Option<&str>) -> Val
                 "applied": false,
                 "reason": dep.status_message,
                 "detail": dep.status_detail,
-                "hint": progress::failure_hint(dep),
+                "hint": choice::hint(dep, Reader::Agent).or_else(|| progress::failure_hint(dep)),
                 "deployment": d.raw,
             })
         }
@@ -404,6 +407,9 @@ impl Backend {
             }
             None => None,
         };
+        if images.is_some() && args.apps.is_some() {
+            return Err(Error::invalid("`apps` are built from the repository's code: leave out `images`"));
+        }
         if images.as_ref().is_some_and(BTreeMap::is_empty) {
             return Err(Error::invalid(
                 "`images` is empty; name at least one service, or leave it out to upload the source",
@@ -424,6 +430,9 @@ impl Backend {
         }
         if args.empty_disks == Some(true) {
             request.insert("empty_disks".to_owned(), json!(true));
+        }
+        if let Some(apps) = args.apps.as_ref().filter(|apps| !apps.is_empty()) {
+            request.insert("apps".to_owned(), json!(apps));
         }
         if from_git {
             let branch = args.branch.as_deref().or(args.preview_branch.as_deref());
