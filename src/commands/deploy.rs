@@ -250,7 +250,7 @@ pub fn run(ctx: &Ctx, args: DeployArgs) -> Result<Exit> {
     if let Some(file) = &args.file {
         return deploy_compose(ctx, &args, file);
     }
-    if !args.compose.set.is_empty() || args.compose.env_file.is_some() {
+    if !args.compose.answers.set.is_empty() || args.compose.answers.env_file.is_some() {
         return Err(Error::usage(format!(
             "--set and --env-file answer what a compose file asks for (--compose); `{} vars` sets the variables of other \
              projects",

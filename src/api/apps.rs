@@ -269,6 +269,14 @@ pub struct UpdateDisks {
     pub empty: bool,
 }
 
+impl UpdateDisks {
+    /// The request with what was asked for.
+    pub(super) fn body(self) -> Map<String, Value> {
+        let wanted = [("without_backup", self.without_backup), ("empty_disks", self.empty)];
+        wanted.into_iter().filter(|(_, wanted)| *wanted).map(|(name, _)| (name.to_owned(), json!(true))).collect()
+    }
+}
+
 impl Client {
     /// The catalogue. A server without an app store does not know the address.
     pub fn apps(&self) -> Result<Json<AppList>> {
@@ -325,11 +333,7 @@ impl Client {
         reason: Option<&str>,
     ) -> Result<Json<AppDeployment>> {
         let mut body = source.body();
-        for (name, wanted) in [("without_backup", disks.without_backup), ("empty_disks", disks.empty)] {
-            if wanted {
-                body.insert(name.to_owned(), json!(true));
-            }
-        }
+        body.extend(disks.body());
         self.post_slowly(&project_path(project_id, "/update")?, body, reason)
     }
 

@@ -442,6 +442,13 @@ pub struct ComposeArgs {
     /// The service and port of the web page, when the compose file leaves it open
     #[arg(long, value_name = "SERVICE:PORT", requires = "file")]
     pub web: Option<String>,
+    #[command(flatten)]
+    pub answers: AnswerArgs,
+}
+
+/// The answers to what an app asks for.
+#[derive(Debug, Args)]
+pub struct AnswerArgs {
     /// Answer a question of the app (visible in the shell's history; for secrets use --env-file)
     #[arg(long, value_name = "NAME=VALUE")]
     pub set: Vec<String>,
@@ -2284,7 +2291,8 @@ mod tests {
         // A flag in front of the subcommand does not make search words of it.
         let args = apps(&["apps", "--json", "install", "umami", "--set", "TZ=UTC", "--set", "A=b", "--check"]);
         let Some(AppsCmd::Install(install)) = args.cmd else { panic!("{args:?}") };
-        assert_eq!((install.app.as_deref(), install.compose.set.len(), install.check), (Some("umami"), 2, true));
+        assert_eq!((install.app.as_deref(), install.compose.answers.set.len()), (Some("umami"), 2));
+        assert!(install.check);
         assert!(matches!(apps(&["app", "get"]).cmd, Some(AppsCmd::Show { app: None })));
         let args = apps(&["apps", "update", "-f", ".", "--web", "app:80", "--again"]);
         let Some(AppsCmd::Update(update)) = args.cmd else { panic!("{args:?}") };

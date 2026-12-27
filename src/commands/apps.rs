@@ -133,7 +133,7 @@ fn installed_fields(app: &ProjectApp) -> Vec<(&'static str, String)> {
 /// What the arguments name, read from the disk. Nothing is sent for a bad argument.
 pub fn asked(slug: Option<&str>, file: Option<&Path>, args: &ComposeArgs, own_databases: &[String]) -> Result<Asked> {
     let stdin = Some(Path::new("-"));
-    if file == stdin && args.env_file.as_deref() == stdin {
+    if file == stdin && args.answers.env_file.as_deref() == stdin {
         return Err(Error::usage("only one file can come from stdin"));
     }
     // clap lets these pass beside an app of the store, which excludes a file.
@@ -148,7 +148,7 @@ pub fn asked(slug: Option<&str>, file: Option<&Path>, args: &ComposeArgs, own_da
     if let Some(web) = &args.web {
         asked.web(web)?;
     }
-    asked.answer(args.env_file.as_deref(), pairs(&args.set)?)?;
+    asked.answer(args.answers.env_file.as_deref(), pairs("--set", &args.answers.set)?)?;
     for service in own_databases {
         asked.own_database(service);
     }

@@ -192,12 +192,12 @@ impl Asked {
     }
 }
 
-/// `--set NAME=VALUE`.
-pub fn pairs(arguments: &[String]) -> Result<Vec<(String, String)>> {
-    let pair = |(n, argument): (usize, &String)| match argument.split_once('=') {
+/// `NAME=VALUE`, as `argument` takes them.
+pub fn pairs(argument: &str, arguments: &[String]) -> Result<Vec<(String, String)>> {
+    let pair = |(n, text): (usize, &String)| match text.split_once('=') {
         Some((name, value)) => Ok((name.to_owned(), value.to_owned())),
         // Its text is not repeated: a password whose name was forgotten looks the same.
-        None => Err(Error::usage(format!("--set takes NAME=VALUE, and number {} has no `=`", n + 1))),
+        None => Err(Error::usage(format!("{argument} takes NAME=VALUE, and number {} has no `=`", n + 1))),
     };
     arguments.iter().enumerate().map(pair).collect()
 }
@@ -285,7 +285,7 @@ mod tests {
         std::fs::write(&path, "# mine\nDB_PASSWORD=hunter2\ntz=UTC\nURL='https://a?b=c'\n").unwrap();
         let mut asked = Asked::app(" Umami ");
         assert_eq!(asked.source.slug.as_deref(), Some("umami"));
-        let by_hand = pairs(&["tz=Asia/Jakarta".into(), "KEY=a=b".into(), "EMPTY=".into()]).unwrap();
+        let by_hand = pairs("--set", &["tz=Asia/Jakarta".into(), "KEY=a=b".into(), "EMPTY=".into()]).unwrap();
         asked.answer(Some(&path), by_hand).unwrap();
         let values: Vec<(&str, &str)> = asked.source.values.iter().map(|(k, v)| (&**k, &**v)).collect();
         assert_eq!(
@@ -301,7 +301,7 @@ mod tests {
         assert!(!format!("{asked:?}").contains("hunter2"));
 
         // Whoever forgets the name before a password does not read it in a log afterwards.
-        let error = pairs(&["A=b".into(), "hunter3".into()]).unwrap_err().to_string();
+        let error = pairs("--set", &["A=b".into(), "hunter3".into()]).unwrap_err().to_string();
         assert!(error.contains("number 2") && !error.contains("hunter3"), "{error}");
         assert!(asked.set("1A", "x").is_err() && asked.set("a-b", "x").is_err());
         assert!(asked.set("BIG", &"x".repeat(VALUE_MAX + 1)).is_err());
