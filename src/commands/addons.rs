@@ -157,10 +157,8 @@ fn set(ctx: &Ctx, args: &AddonsSetArgs) -> Result<Exit> {
         .map_err(|e| apps::explained(e, &asked.file))?;
     unused_note(ctx, &asked);
     let Some(changed) = applied(ctx, changed) else { return Ok(Exit::HeldForApproval) };
-    let id = |addon: &Addon| addon.latest_deployment.as_ref().map(|newest| newest.id.clone());
     let name = display(&addon.name);
-    // What it has already is no change, and one that only previews have restarts nothing.
-    let Some(deployment) = id(&changed.value).filter(|new| id(&addon).as_ref() != Some(new)) else {
+    let Some(deployment) = addons::new_deployment(&addon, &changed.value) else {
         ctx.show(&changed, |_| ctx.out.success(&format!("Changed {name} in {place}. Nothing restarts.")));
         return Ok(Exit::Ok);
     };
@@ -194,7 +192,7 @@ fn rename(ctx: &Ctx, name: &str, variables: &[String]) -> Result<Exit> {
 fn update(ctx: &Ctx, args: &AddonsUpdateArgs) -> Result<Exit> {
     let session = ctx.session()?;
     let (addon, _) = one(ctx, &session, &args.name, false)?;
-    if addon.value.update.is_none() && !args.again && !args.empty_disks {
+    if addons::up_to_date(&addon.value) && !args.again && !args.empty_disks {
         // No error: a script may ask every night.
         ctx.show(&addon, |addon| {
             let name = display(&addon.name);

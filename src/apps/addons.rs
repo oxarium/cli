@@ -140,6 +140,18 @@ fn memory_text(addon: &Addon) -> String {
     addon.memory_mb.map(|mb| format!("{mb} MB")).unwrap_or_default()
 }
 
+/// An update has nothing to bring. One that was removed is not up to date: the server says what it is.
+pub fn up_to_date(addon: &Addon) -> bool {
+    addon.update.is_none() && addon.removed_at.is_none()
+}
+
+/// The deployment that a change has made. What it has already is no change, and what only previews get or another name
+/// for a variable restarts nothing.
+pub fn new_deployment(before: &Addon, after: &Addon) -> Option<String> {
+    let id = |addon: &Addon| addon.latest_deployment.as_ref().map(|newest| newest.id.clone());
+    id(after).filter(|new| id(before).as_ref() != Some(new))
+}
+
 /// Those that can come back, a line for each.
 pub fn removed_notes(addons: &[Addon]) -> Vec<String> {
     let gone = addons.iter().filter_map(|addon| Some((addon, addon.purge_at.as_deref()?)));

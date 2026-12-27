@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{ENV, Mock, PROJECT, Reply, Sandbox, environments, ok, problem};
+use common::{ENV, McpClient, Mock, PROJECT, Reply, Sandbox, environments, ok, problem, structured};
 use serde_json::{Value, json};
 
 const DEPLOYMENT: &str = "0193b5e0-7c1a-7d2e-9f00-000000000020";
@@ -235,12 +235,16 @@ fn what_an_agent_adds_to_production_waits() {
     assert_eq!((&out.json()["name"], out.stderr.as_str()), (&json!("redis"), ""));
 }
 
+/// What only a person can say.
+fn licence() -> Value {
+    json!({"errors": [{"service": null, "key": "values.LICENCE", "line": null, "column": null, "code": "needs_answer",
+                       "message": "This needs an answer"}],
+           "questions": [{"name": "LICENCE", "label": "Licence key", "type": "secret", "choices": [], "default": null,
+                          "optional": false, "generated": false}]})
+}
+
 #[test]
 fn what_cannot_be_added_is_not_asked_for() {
-    let needs = json!({"errors": [{"service": null, "key": "values.LICENCE", "line": null, "column": null,
-                                   "code": "needs_answer", "message": "This needs an answer"}],
-                       "questions": [{"name": "LICENCE", "label": "Licence key", "type": "secret", "choices": [],
-                                      "default": null, "optional": false, "generated": false}]});
     let other = json!({"errors": [{"service": null, "key": null, "line": null, "column": null, "code": "not_allowed",
                                    "message": "Another service here is called `web` already, as one of this app is"}]});
     let taken = json!({"type": "about:blank", "title": "Unprocessable Entity", "status": 422,
@@ -250,7 +254,7 @@ fn what_cannot_be_added_is_not_asked_for() {
         redis(json!({"slug": "umami", "gives": []})),
         ok(environments()),
         redis(json!({})),
-        check(needs),
+        check(licence()),
         ok(environments()),
         redis(json!({})),
         check(other),
@@ -353,6 +357,9 @@ fn an_update_takes_what_is_newer() {
         ok(environments()),
         list(json!([addon(json!({}))])),
         started(),
+        ok(environments()),
+        list(json!([gone()])),
+        problem(409, "conflict"),
     ];
     let mock = Mock::start(replies);
     let sb = mock.sandbox();
@@ -370,6 +377,8 @@ fn an_update_takes_what_is_newer() {
     let posts: Vec<Value> =
         sent(&mock).into_iter().filter(|(line, _)| line == "POST /v1/addons/A/update").map(|(_, body)| body).collect();
     assert_eq!(posts, [json!({}), json!({"without_backup": true, "empty_disks": true})]);
+    // One that was removed is not up to date.
+    run(&sb, &["addons", "update", "redis"]).expect(5);
 }
 
 #[test]
@@ -516,4 +525,119 @@ fn removed_and_brought_back() {
     let recover = ("POST /v1/addons/G/recover".to_owned(), Value::Null);
     let changes: Vec<(String, Value)> = sent(&mock).into_iter().filter(|(line, _)| !line.starts_with("GET")).collect();
     assert_eq!(changes, [remove.clone(), remove, recover]);
+}
+
+// ---------------------------------------------------------------- MCP
+
+fn mcp(sb: &Sandbox) -> McpClient {
+    let mut client = McpClient::start(sb);
+    client.initialize("2025-06-18");
+    client
+}
+
+#[test]
+fn an_agent_adds_one() {
+    let unknown = json!({"type": "about:blank", "title": "Unprocessable Entity", "status": 422,
+                         "code": "validation_failed", "errors": [{"field": "values.EDITOR", "code": "unknown"}]});
+    let looks = |found: Value| [ok(environments()), redis(json!({})), check(found)];
+    let mut replies = vec![];
+    replies.extend(looks(json!({})));
+    replies.extend(looks(licence()));
+    replies.extend(looks(json!({})));
+    replies.extend([(422, vec![], unknown.to_string()), held("addon.add")]);
+    replies.extend(looks(json!({})));
+    replies.extend([created(addon(newest())), deployment("ready")]);
+    let mock = Mock::start(replies);
+    let sb = mock.sandbox();
+    std::fs::write(sb.work().join(".env"), "LICENCE=hunter2\nEDITOR=vi\n").unwrap();
+    let mut client = mcp(&sb);
+    let here = |more: Value| merged(json!({"project": PROJECT, "app": "redis"}), more);
+
+    let looked = client.call("addons_add", here(json!({"check": true})));
+    let looked = structured(&looked);
+    assert_eq!((&looked["installable"], &looked["check"]["name"]), (&json!(true), &json!("redis-2")));
+    let gives = "gives      REDIS_2_REDIS_URL (its REDIS_URL)  redis://default:••••••••@redis:6379";
+    assert!(looked["summary"].as_array().unwrap().contains(&json!(gives)), "{looked}");
+
+    // Nothing is added while the user has not answered.
+    let open = client.call("addons_add", here(json!({})));
+    let open = structured(&open);
+    assert_eq!((&open["status"], &open["needs"][0]["name"]), (&json!("needs_answers"), &json!("LICENCE")));
+
+    let wish = json!({"name": "cache", "env_file": ".env", "variables": {"REDIS_URL": "CACHE_URL"},
+                      "previews": "none", "reason": "a cache"});
+    let waits = client.call("addons_add", here(wish));
+    let waits = structured(&waits);
+    assert_eq!((&waits["status"], &waits["approval_id"]), (&json!("held_for_approval"), &json!(APPROVAL)));
+
+    let done = client.call("addons_add", here(json!({"values": {"MEMORY": "1gb"}, "wait_seconds": 5})));
+    let done = structured(&done);
+    assert_eq!((&done["status"], &done["addon"]["name"]), (&json!("ready"), &json!("redis")));
+    assert!(done["next"].as_str().unwrap().contains("have REDIS_URL from their next start on"), "{done}");
+    assert!(done["addon"].get("logo_url").is_none(), "{done}");
+    let (_, transcript) = client.close();
+    assert!(!transcript.contains("hunter2"));
+
+    let wished = json!({"slug": "redis", "name": "cache", "values": {"LICENCE": "hunter2"},
+                        "variables": {"REDIS_URL": "CACHE_URL"}, "previews": "none"});
+    let posts: Vec<Value> =
+        sent(&mock).into_iter().filter(|(line, _)| line == "POST /addons").map(|(_, body)| body).collect();
+    assert_eq!(posts[1..], [wished, json!({"slug": "redis", "values": {"MEMORY": "1gb"}})]);
+    assert_eq!(posts[0]["values"]["EDITOR"], "vi", "the server says which names nobody asked for");
+}
+
+#[test]
+fn an_agent_looks_after_them() {
+    let there = || list(json!([addon(json!({})), gone()]));
+    let newer = json!({"update": {"revision": "77b0", "updated_at": "2026-12-27T10:00:00Z"}});
+    let replies = vec![
+        ok(environments()),
+        there(),
+        ok(environments()),
+        there(),
+        ok(environments()),
+        list(json!([addon(newer)])),
+        created(json!({"deployment_id": DEPLOYMENT})),
+        deployment("failed"),
+        ok(environments()),
+        there(),
+        ok(addon(json!({"variables": gives("CACHE_URL")}))),
+        ok(environments()),
+        there(),
+        ok(addon(newest())),
+        deployment("releasing"),
+    ];
+    let mock = Mock::start(replies);
+    let sb = mock.sandbox();
+    let mut client = mcp(&sb);
+    let one = |more: Value| merged(json!({"project": PROJECT, "addon": "redis"}), more);
+
+    let found = client.call("addons_list", json!({"project": PROJECT}));
+    let found = structured(&found);
+    assert_eq!((&found["data"][0]["state"], &found["data"][1]["state"]), (&json!("runs"), &json!("removed")));
+    assert_eq!(found["data"][0]["questions"][0]["default"], "64mb");
+
+    let nothing = client.call("addons_update", one(json!({"values": {}})));
+    assert_eq!(structured(&nothing)["status"], "up_to_date");
+    let updated = client.call("addons_update", one(json!({"without_backup": true})));
+    assert_eq!(structured(&updated)["status"], "failed");
+    let renamed = client.call("addons_update", one(json!({"variables": {"REDIS_URL": "CACHE_URL"}})));
+    let renamed = structured(&renamed);
+    assert_eq!((&renamed["applied"], &renamed["message"]), (&json!(true), &json!("Nothing restarts.")));
+    let changed = client.call("addons_update", one(json!({"values": {"MEMORY": "1gb"}})));
+    let changed = structured(&changed);
+    assert_eq!((&changed["status"], &changed["addon"]["name"]), (&json!("in_progress"), &json!("redis")));
+    let both = client.call("addons_update", one(json!({"values": {"MEMORY": "1gb"}, "again": true})));
+    assert_eq!(both["isError"], true);
+    client.close();
+
+    let changes: Vec<(String, Value)> = sent(&mock).into_iter().filter(|(line, _)| !line.starts_with("GET")).collect();
+    assert_eq!(
+        changes,
+        [
+            ("POST /v1/addons/A/update".to_owned(), json!({"without_backup": true})),
+            ("PATCH /v1/addons/A".to_owned(), json!({"variables": {"REDIS_URL": "CACHE_URL"}})),
+            ("PATCH /v1/addons/A".to_owned(), json!({"values": {"MEMORY": "1gb"}})),
+        ]
+    );
 }

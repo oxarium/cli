@@ -180,7 +180,7 @@ fn compose_path(path: &str) -> Result<&Path> {
     Err(Error::invalid("compose_file takes a .yml or .yaml file, or a directory that has one"))
 }
 
-fn env_path(path: &str) -> Result<&Path> {
+pub(super) fn env_path(path: &str) -> Result<&Path> {
     let file = Path::new(path);
     let name = file.file_name().and_then(|n| n.to_str()).unwrap_or_default();
     if name.starts_with(".env") || name.ends_with(".env") {
@@ -196,7 +196,7 @@ pub(super) fn pick(raw: &Value, keys: &[&str]) -> Value {
 }
 
 /// What a check found: `summary` is for the user, and `needs` has what only the user can say.
-fn check_value(check: &Json<AppCheck>, asked: &Asked) -> Map<String, Value> {
+pub(super) fn check_value(check: &Json<AppCheck>, asked: &Asked) -> Map<String, Value> {
     let found = &check.value;
     let mut needs: Vec<Value> = apps::needed(found)
         .into_iter()
@@ -231,7 +231,7 @@ fn check_value(check: &Json<AppCheck>, asked: &Asked) -> Map<String, Value> {
 }
 
 /// Nothing was made, because something stands in the way.
-fn not_yet(check: &Json<AppCheck>, asked: &Asked) -> Value {
+pub(super) fn not_yet(check: &Json<AppCheck>, asked: &Asked) -> Value {
     let status = if apps::only_answers_missing(&check.value) { "needs_answers" } else { "refused" };
     let mut value = check_value(check, asked);
     value.insert("status".to_owned(), json!(status));
