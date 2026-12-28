@@ -28,17 +28,20 @@ use crate::error::{ClientCode, Error, Result};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
-const MAX_BODY_BYTES: u64 = 8 * 1024 * 1024;
+/// The largest is what one command in a sandbox brings back: 8 MB of files as base64, and what it has printed.
+const MAX_BODY_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_RETRIES: u32 = 3;
 const BASE_BACKOFF: Duration = Duration::from_millis(300);
 /// A `Retry-After` longer than this is not waited for; the 429/503 is returned.
 const MAX_RETRY_AFTER_SECS: u64 = 20;
-/// The source archive goes to object storage; 100 MiB on a slow uplink takes a while.
+/// 100 MiB, for object storage or a sandbox: on a slow uplink that takes a while.
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(1800);
 /// The live tail pings every 15 s: this long without a byte means the connection is dead.
 const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(45);
 /// How much of an error body from object storage (XML) is kept for the message.
 const STORAGE_ERROR_BYTES: u64 = 4096;
+const OCTETS: &str = "application/octet-stream";
+const CHANGE_REASON: &str = "x-change-reason";
 /// The contract's limit for `X-Change-Reason`.
 pub const MAX_REASON_CHARS: usize = 500;
 
@@ -298,10 +301,7 @@ impl Client {
             .map(serde_json::to_vec)
             .transpose()
             .map_err(|e| Error::usage(format!("cannot encode the request body: {e}")))?;
-        let reason = normalize_reason(options.reason)?
-            .map(|r| HeaderValue::from_bytes(r.as_bytes()))
-            .transpose()
-            .map_err(|_| Error::usage("the reason contains characters that are not allowed in an HTTP header"))?;
+        let reason = reason_header(options.reason)?;
         let approval = match options.approval_id {
             Some(id) if super::url::is_uuid(id) => {
                 Some(HeaderValue::from_str(id).map_err(|_| Error::usage("invalid approval id"))?)
@@ -350,7 +350,7 @@ impl Client {
             .header(http::header::ACCEPT, if extra.text { "text/*, application/json" } else { "application/json" });
         if let Some(reason) = extra.reason {
             // Sent as UTF-8 bytes, as the contract allows; control characters were removed.
-            builder = builder.header("x-change-reason", reason.clone());
+            builder = builder.header(CHANGE_REASON, reason.clone());
         }
         if let Some(approval) = extra.approval {
             builder = builder.header("x-approval-id", approval.clone());
@@ -432,6 +432,53 @@ impl Client {
             .map_err(|e| Error::config(format!("invalid request URL: {e}")))?;
         let raw = self.agent.run(request).and_then(RawResponse::read).map_err(|e| map_transport_error(&e, &url))?;
         into_response(raw, false)
+    }
+
+    /// `PUT` of a file as it is. It is never sent a second time by itself.
+    pub fn put_bytes(&self, path_and_query: &str, file: impl ureq::AsSendBody, reason: Option<&str>) -> Result<()> {
+        let url = format!("{}{path_and_query}", self.base);
+        let mut builder = self
+            .credential_headers(http::Request::builder().method(http::Method::PUT).uri(&url))
+            .header(http::header::ACCEPT, "application/json")
+            .header(http::header::CONTENT_TYPE, OCTETS);
+        if let Some(reason) = reason_header(reason)? {
+            builder = builder.header(CHANGE_REASON, reason);
+        }
+        let request = builder.body(file).map_err(|e| Error::config(format!("invalid request URL: {e}")))?;
+        let request = self
+            .agent
+            .configure_request(request)
+            .timeout_global(Some(UPLOAD_TIMEOUT))
+            .timeout_per_write(Some(REQUEST_TIMEOUT))
+            .build();
+        let raw = self.agent.run(request).and_then(RawResponse::read).map_err(|e| map_transport_error(&e, &url))?;
+        into_response(raw, false).map(drop)
+    }
+
+    /// `GET` of a file of at most `most` bytes, and whether the API has answered with JSON in its place.
+    pub fn get_bytes(&self, path_and_query: &str, most: u64) -> Result<(bool, Vec<u8>)> {
+        let url = format!("{}{path_and_query}", self.base);
+        let request = self
+            .credential_headers(http::Request::builder().method(http::Method::GET).uri(&url))
+            .header(http::header::ACCEPT, format!("{OCTETS}, application/json"))
+            .body(())
+            .map_err(|e| Error::config(format!("invalid request URL: {e}")))?;
+        let request = self.with_timeout(request, Some(UPLOAD_TIMEOUT));
+        let mut response = self.agent.run(request).map_err(|e| map_transport_error(&e, &url))?;
+        if !response.status().is_success() {
+            let raw = RawResponse::read(response).map_err(|e| map_transport_error(&e, &url))?;
+            return into_response(raw, false).map(|_| (true, Vec::new()));
+        }
+        let kind = response.headers().get(http::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("");
+        let json = kind.starts_with("application/json");
+        match response.body_mut().with_config().limit(most).read_to_vec() {
+            Ok(bytes) => Ok((json, bytes)),
+            Err(ureq::Error::BodyExceedsLimit(_)) => Err(Error::invalid(format!(
+                "the file is larger than {}: read a part of it with a command, `head` for example",
+                crate::output::format_bytes(most)
+            ))),
+            Err(e) => Err(map_transport_error(&e, &url)),
+        }
     }
 
     /// The API token, for `docker login --password-stdin` only.
@@ -580,6 +627,13 @@ pub fn normalize_reason(reason: Option<&str>) -> Result<Option<String>> {
         return Err(Error::usage(format!("the reason is longer than {MAX_REASON_CHARS} characters")));
     }
     Ok(Some(cleaned.to_owned()))
+}
+
+fn reason_header(reason: Option<&str>) -> Result<Option<HeaderValue>> {
+    normalize_reason(reason)?
+        .map(|r| HeaderValue::from_bytes(r.as_bytes()))
+        .transpose()
+        .map_err(|_| Error::usage("the reason contains characters that are not allowed in an HTTP header"))
 }
 
 fn retry_delay(retry_after: Option<u64>, attempt: u32) -> Option<Duration> {
