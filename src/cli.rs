@@ -993,7 +993,7 @@ const SANDBOX_HELP: &str = "\
 Examples:
   oxa sandbox run -- python -c 'print(1)'
   oxa sandbox run --image node:24-slim --internet --source . -- sh -c 'npm ci && npm test'
-  oxa sandbox run -f plot.py -f data.csv --collect '*.png' -- python plot.py
+  oxa sandbox run -f report.py -f data.csv --collect 'out/*' -- python report.py
   oxa sandbox run --port 8000 --source site -- python -m http.server 8000
 
 It gets nothing of the project: no variable, no database, no service. Pass what it may know with -e.
