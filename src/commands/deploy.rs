@@ -213,8 +213,10 @@ fn report(ctx: &Ctx, client: &Client, d: &Deployment, exit: Exit, approval_url: 
                 ctx.out.warn(&line);
             }
             say_choice(ctx, d);
-            let asked_next = asks && !choice::apps(d).is_empty();
-            if let Some(hint) = progress::failure_hint(d).filter(|_| !asked_next) {
+            if asks && (choice::is_open(d) || needs::asks_for_values(d)) {
+                return;
+            }
+            if let Some(hint) = progress::failure_hint(d) {
                 ctx.out.note(&format!("hint: {hint}"));
             }
             say_missing(ctx, client, d);
@@ -222,10 +224,11 @@ fn report(ctx: &Ctx, client: &Client, d: &Deployment, exit: Exit, approval_url: 
     }
 }
 
-/// The apps that somebody chooses from, a line for each.
+/// What somebody chooses from, a line for each.
 pub fn say_choice(ctx: &Ctx, d: &Deployment) {
-    for app in choice::apps(d) {
-        ctx.out.line(&format!("found      {}", choice::text(app)));
+    let file = choice::compose(d).map(choice::file_text);
+    for found in file.into_iter().chain(choice::apps(d).iter().map(choice::text)) {
+        ctx.out.line(&format!("found      {found}"));
     }
 }
 
@@ -251,9 +254,9 @@ pub fn deployment_fields(d: &Deployment) -> Vec<(&'static str, String)> {
     fields.extend(progress::addons_text(d).map(|text| ("Add-ons", text)));
     fields.extend(needs::made(d).map(|text| ("Made", text)));
     fields.extend(needs::only_read(d).map(|text| ("Files", text)));
-    let source = match (&d.source.reuse, d.source.kind.as_str()) {
-        (Some(reuse), _) => format!("{} ({reuse})", d.source.kind),
-        (None, kind) => kind.to_owned(),
+    let source = match d.source.reuse.as_ref().or(d.source.compose_file.as_ref()) {
+        Some(what) => format!("{} ({what})", d.source.kind),
+        None => d.source.kind.clone(),
     };
     fields.push(("Source", source));
     fields.push(("Trigger", d.trigger.clone()));

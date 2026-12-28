@@ -739,6 +739,8 @@ pub struct DeploymentSource {
     /// `deployment`: `promote`, `rollback` or `restart`.
     #[serde(rename = "kind")]
     pub reuse: Option<String>,
+    /// `git` and `upload`: the compose file of the repository that it builds and runs (0.3.0).
+    pub compose_file: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -869,6 +871,26 @@ pub struct NeededVariable {
 pub struct DeploymentChoice {
     #[serde(default)]
     pub apps: Vec<FoundApp>,
+    /// What can run in place of them.
+    #[serde(default)]
+    pub compose: Option<FoundCompose>,
+}
+
+/// A compose file that a build has found in the repository.
+#[derive(Clone, Debug, Deserialize)]
+pub struct FoundCompose {
+    /// Its path there.
+    pub file: String,
+    #[serde(default)]
+    pub services: Vec<FoundService>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct FoundService {
+    pub name: String,
+    /// `false`: behind a profile that is off, or only for developing.
+    #[serde(default = "yes")]
+    pub started: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
