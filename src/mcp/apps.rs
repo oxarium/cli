@@ -18,6 +18,7 @@ use crate::api::{Client, Json};
 use crate::apps::source::Asked;
 use crate::apps::{self, Update, addons, backups};
 use crate::context::project_page;
+use crate::deploy::choice;
 use crate::error::{Error, Result};
 
 /// Apps that `apps_search` returns by default, and at most.
@@ -70,7 +71,25 @@ pub struct FileArgs {
     pub compose: Option<String>,
     /// Path of a compose file (.yml, .yaml) or of its directory. An oxarium.json beside it is used too.
     pub compose_file: Option<String>,
-    /// With a compose file: the content of its oxarium.json, instead of the one beside it.
+    #[serde(flatten)]
+    pub answers: AnswerArgs,
+}
+
+impl fmt::Debug for FileArgs {
+    /// Compose files have secrets inside.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FileArgs")
+            .field("compose_file", &self.compose_file)
+            .field("answers", &self.answers)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What somebody says about an app, or about a compose file.
+#[derive(Default, Deserialize, JsonSchema)]
+pub struct AnswerArgs {
+    /// With a compose file: the content of an oxarium.json for it. It wins over the one beside the file. E.g.
+    /// {"release": {"api": "npm run migrate"}}: that runs once before a new version of `api` starts.
     pub settings: Option<Map<String, Value>>,
     /// With a compose file: service and port of the web page, e.g. "app:3000", when `needs` asks for it.
     pub web: Option<String>,
@@ -80,12 +99,11 @@ pub struct FileArgs {
     pub env_file: Option<String>,
 }
 
-impl fmt::Debug for FileArgs {
-    /// Answers are secrets, and compose files have them inside.
+impl fmt::Debug for AnswerArgs {
+    /// Answers are secrets.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let names: Vec<&String> = self.values.iter().flat_map(BTreeMap::keys).collect();
-        f.debug_struct("FileArgs")
-            .field("compose_file", &self.compose_file)
+        f.debug_struct("AnswerArgs")
             .field("web", &self.web)
             .field("values", &names)
             .field("env_file", &self.env_file)
@@ -103,6 +121,9 @@ pub struct AppsCheckArgs {
     pub own_databases: Option<Vec<String>>,
     /// Look at an update of this project's app instead: id, slug or name. With nothing else: the linked project.
     pub project: Option<String>,
+    /// Look at the compose file that this deployment (its id) found in the code, or that it lacks answers for, before
+    /// deploy_create runs it. Leave out app, compose, compose_file and project.
+    pub deployment: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -143,16 +164,28 @@ pub struct AppsUpdateArgs {
 
 impl FileArgs {
     fn asked(&self, app: Option<&str>, own_databases: Option<&[String]>) -> Result<Asked> {
-        let mut asked = match (app, &self.compose, &self.compose_file) {
+        let asked = match (app, &self.compose, &self.compose_file) {
             (Some(app), None, None) => Asked::app(app),
             (None, Some(text), None) => Asked::text(text.clone())?,
             (None, None, Some(path)) => Asked::file(compose_path(path)?, None)?,
             (None, None, None) => Asked::installed(),
             _ => return Err(Error::invalid("pass one of app, compose and compose_file")),
         };
-        if asked.source.compose.is_none() && (self.settings.is_some() || self.web.is_some()) {
+        if asked.source.compose.is_none() && (self.answers.settings.is_some() || self.answers.web.is_some()) {
             return Err(Error::invalid("settings and web go with a compose file"));
         }
+        self.answers.given(asked, own_databases)
+    }
+}
+
+impl AnswerArgs {
+    /// Whether somebody says anything.
+    pub(super) fn is_empty(&self) -> bool {
+        self.settings.is_none() && self.web.is_none() && self.values.is_none() && self.env_file.is_none()
+    }
+
+    /// The same, with what these arguments say about it.
+    pub(super) fn given(&self, mut asked: Asked, own_databases: Option<&[String]>) -> Result<Asked> {
         if let Some(settings) = &self.settings {
             asked.source.settings = Some(settings.clone());
         }
@@ -230,6 +263,15 @@ pub(super) fn check_value(check: &Json<AppCheck>, asked: &Asked) -> Map<String, 
     value
 }
 
+/// What helps where a compose file cannot run from its text alone.
+fn with_its_code(client: &Client, check: &AppCheck) -> Option<&'static str> {
+    let builds = || client.meta().is_ok_and(|meta| meta.value.has("compose_builds"));
+    (apps::needs_its_code(&check.errors) && builds()).then_some(
+        "It needs the code around it. In a project that exists (project_create), deploy_create runs it from there: with \
+         `compose_file` and the `directory` of that code, or with `compose_file` and from_git: true.",
+    )
+}
+
 /// Nothing was made, because something stands in the way.
 pub(super) fn not_yet(check: &Json<AppCheck>, asked: &Asked) -> Value {
     let status = if apps::only_answers_missing(&check.value) { "needs_answers" } else { "refused" };
@@ -256,7 +298,32 @@ impl Backend {
         Ok(json!({ "total": found.value.data.len(), "data": data, "categories": categories }))
     }
 
+    /// The compose file in the code of a deployment: what it would create, and what it asks for.
+    fn check_found(&self, id: &str, args: &AppsCheckArgs) -> Result<Value> {
+        let file = &args.file;
+        if args.app.is_some() || args.project.is_some() || file.compose.is_some() || file.compose_file.is_some() {
+            return Err(Error::invalid(
+                "a deployment names its compose file: leave out app, compose, compose_file and project",
+            ));
+        }
+        let client = self.client()?;
+        let d = client.deployment(id)?.value;
+        let found = choice::compose(&d).map(|found| &found.file).or(d.source.compose_file.as_ref());
+        let Some(found) = found else {
+            return Err(Error::invalid("this deployment has no compose file; its `choice` would name one"));
+        };
+        let asked = file.answers.given(Asked::repository(found, None)?, args.own_databases.as_deref())?;
+        let workspace_id = client.project(&d.project_id)?.value.workspace_id;
+        let check = client.check_found(&workspace_id, &d.id, &asked.source)?;
+        let mut value = check_value(&check, &asked);
+        value.insert("check".to_owned(), check.raw);
+        Ok(Value::Object(value))
+    }
+
     pub fn apps_check(&self, args: &AppsCheckArgs) -> Result<Value> {
+        if let Some(deployment) = &args.deployment {
+            return self.check_found(deployment, args);
+        }
         let asked = args.file.asked(args.app.as_deref(), args.own_databases.as_deref())?;
         let client = self.client()?;
         let new = asked.source.slug.is_some() || asked.source.compose.is_some();
@@ -264,6 +331,7 @@ impl Backend {
             let workspace = self.resolver()?.workspace(None)?;
             let check = client.check_app(&workspace.id, &asked.source, None)?;
             let mut value = check_value(&check, &asked);
+            value.extend(with_its_code(client, &check.value).map(|hint| ("hint".to_owned(), json!(hint))));
             value.insert("check".to_owned(), check.raw);
             return Ok(Value::Object(value));
         }
@@ -303,7 +371,11 @@ impl Backend {
         let workspace = self.resolver()?.workspace(None)?;
         let check = client.check_app(&workspace.id, &asked.source, None)?;
         if !check.value.errors.is_empty() {
-            return Ok(not_yet(&check, &asked));
+            let mut value = not_yet(&check, &asked);
+            if let (Some(object), Some(hint)) = (value.as_object_mut(), with_its_code(client, &check.value)) {
+                object.insert("hint".to_owned(), json!(hint));
+            }
+            return Ok(value);
         }
         let created = asked.send(|source| client.install_app(&workspace.id, source, &name, args.reason.as_deref()))?;
         let deployment = client.deployment(&created.value.deployment_id)?;

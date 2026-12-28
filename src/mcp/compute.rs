@@ -14,16 +14,18 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
+use super::apps::AnswerArgs;
 use super::tools::{Backend, held};
 use crate::api::compute::{LogQuery, RuntimeUpdate};
 use crate::api::models::{Deployment, Environment, MigrationPlan};
 use crate::api::{Change, Client, Json, MAX_PAGE_SIZE, PageRequest, collect_pages};
+use crate::apps::source::{Asked, place_in_repository};
 use crate::context::{ProjectRef, approvals_page};
 use crate::deploy::create::{self, Notice};
 use crate::deploy::migrations::{self, MigrationFile};
 use crate::deploy::needs::{self, Reader};
 use crate::deploy::progress::{self, Follow, Followed};
-use crate::deploy::{choice, config, disks, image};
+use crate::deploy::{config, disks, image};
 use crate::error::{Error, Exit, Result};
 
 /// Longest wait a tool call accepts; agents poll `deploy_status` after that.
@@ -62,6 +64,18 @@ pub struct DeployCreateArgs {
     /// Of several apps in one repository, the names of those that run. A deployment that found them has failed with
     /// detection_failed and lists them in `choice`. Each becomes a service of its own. Not with `images`.
     pub apps: Option<Vec<String>>,
+    /// Path of a compose file in the code that is deployed, counted from its top, e.g. "docker-compose.yml": everything
+    /// that it starts is built and runs, as the file describes it. apps_check with `deployment` says what a file creates
+    /// that a deployment has found. The project keeps it, and what is said about it here: leave all of that out for the
+    /// next deployments. Its answers become variables of the project, all names of an env_file as well.
+    pub compose_file: Option<String>,
+    #[serde(flatten)]
+    pub answers: AnswerArgs,
+    /// With compose_file: Postgres services to run as containers of their own instead of on the one that the apps share.
+    pub own_databases: Option<Vec<String>>,
+    /// Do not back up first what a compose file runs in the project. Only when that backup fails and the user agrees.
+    /// Default false.
+    pub without_backup: Option<bool>,
     /// Project directory with oxarium.toml and the source. Default: the linked directory.
     pub directory: Option<String>,
     /// Deploy to this Git branch's preview environment (created when missing) instead of `environment`.
@@ -283,7 +297,7 @@ pub fn deployment_value(d: &Json<Deployment>, approval_url: Option<&str>) -> Val
                 "applied": false,
                 "reason": dep.status_message,
                 "detail": dep.status_detail,
-                "hint": choice::hint(dep, Reader::Agent).or_else(|| progress::failure_hint(dep)),
+                "hint": progress::hint_for(dep, Reader::Agent),
                 "deployment": d.raw,
             })
         }
@@ -309,6 +323,28 @@ fn migration_plan_value(plan: &Json<MigrationPlan>) -> Value {
 }
 
 // ---------------------------------------------------------------- tools
+
+impl DeployCreateArgs {
+    /// The compose file whose services run, with what is said about it. `None`: the project's own code runs as before.
+    fn whole(&self) -> Result<Option<Asked>> {
+        let Some(path) = &self.compose_file else {
+            if self.answers.is_empty() && self.own_databases.is_none() {
+                return Ok(None);
+            }
+            return Err(Error::invalid(
+                "settings, web, values, env_file and own_databases go with `compose_file`; envvar_set sets the variables \
+                 of other projects",
+            ));
+        };
+        if self.images.is_some() || self.apps.is_some() {
+            return Err(Error::invalid("`compose_file` runs everything in that file: leave out `images` and `apps`"));
+        }
+        let path = place_in_repository(Path::new(path)).ok_or_else(|| {
+            Error::invalid("`compose_file` takes a path in the code, counted from its top, such as docker-compose.yml")
+        })?;
+        self.answers.given(Asked::repository(&path, None)?, self.own_databases.as_deref()).map(Some)
+    }
+}
 
 impl Backend {
     pub(super) fn target(&self, project: Option<&str>, environment: &str) -> Result<(ProjectRef, Environment)> {
@@ -415,6 +451,7 @@ impl Backend {
                 "`images` is empty; name at least one service, or leave it out to upload the source",
             ));
         }
+        let whole = args.whole()?;
         let project = self.project(args.project.as_deref())?;
         let env = match (&args.preview_branch, &args.environment) {
             (Some(_), Some(_)) => {
@@ -431,13 +468,19 @@ impl Backend {
         if args.empty_disks == Some(true) {
             request.insert("empty_disks".to_owned(), json!(true));
         }
+        if args.without_backup == Some(true) {
+            request.insert("without_backup".to_owned(), json!(true));
+        }
         if let Some(apps) = args.apps.as_ref().filter(|apps| !apps.is_empty()) {
             request.insert("apps".to_owned(), json!(apps));
         }
         if from_git {
+            if whole.is_some() {
+                create::builds_compose(&client.meta()?.value)?;
+            }
             let branch = args.branch.as_deref().or(args.preview_branch.as_deref());
-            let source = create::repository_source(branch, args.commit.as_deref());
-            request.insert("source".to_owned(), source);
+            let file = whole.as_ref().map(|asked| &asked.source);
+            request.insert("source".to_owned(), create::repository_source(branch, args.commit.as_deref(), file));
             let created = client.create_deployment(&env.id, &Value::Object(request), args.reason.as_deref())?;
             return self.settle(client, create::without_upload(created), args.wait_seconds);
         }
@@ -449,6 +492,13 @@ impl Backend {
         }
         if let Some(branch) = &args.preview_branch {
             request.insert("git".to_owned(), json!({ "branch": branch }));
+        }
+        if let Some(asked) = &whole {
+            create::builds_compose_from_here(&client.meta()?.value)?;
+            if let Some(dir) = dir.as_ref().filter(|dir| !dir.join(&asked.file).is_file()) {
+                return Err(Error::invalid(format!("{} has no {}", dir.display(), asked.file)));
+            }
+            request.insert("source".to_owned(), Value::Object(asked.source.body()));
         }
         let project_files = match &dir {
             Some(dir) => Some((dir, config::load(dir)?)),
