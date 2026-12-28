@@ -1,5 +1,6 @@
 //! The source archive of an upload deployment: a `tar.zst` of the working
-//! tree (`compute.md`, "Sources").
+//! tree (`compute.md`, "Sources"). A sandbox gets the same as a plain `tar`,
+//! which every image with a `tar` can unpack.
 //!
 //! What goes in:
 //! - every regular file that `.gitignore` and `.oxaignore` do not exclude
@@ -32,6 +33,13 @@ const ZSTD_LEVEL: i32 = 6;
 /// Env files that hold no secrets by convention.
 const ENV_EXAMPLES: [&str; 4] = [".env.example", ".env.sample", ".env.template", ".env.defaults"];
 
+/// What the archive is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    TarZst,
+    Tar,
+}
+
 /// A packed working tree.
 #[derive(Debug)]
 pub struct Packed {
@@ -51,12 +59,21 @@ pub struct Packed {
 
 /// Packs `root` into a `tar.zst` of at most `max_bytes`.
 pub fn pack(root: &Path, max_bytes: u64) -> Result<Packed> {
+    pack_as(root, Format::TarZst, max_bytes)
+}
+
+/// [`pack`], as `format`.
+pub fn pack_as(root: &Path, format: Format, max_bytes: u64) -> Result<Packed> {
     let root = root.canonicalize().map_err(|e| Error::io(&format!("cannot read {}", root.display()), &e))?;
     let file = tempfile::tempfile().map_err(|e| Error::io("cannot create a temporary file for the archive", &e))?;
     let sink = Sink { file, hasher: Sha256::new(), written: 0, limit: max_bytes };
-    let encoder = zstd::stream::write::Encoder::new(sink, ZSTD_LEVEL)
-        .map_err(|e| Error::io("cannot start the compression", &e))?;
-    let mut tar = tar::Builder::new(encoder);
+    let body = match format {
+        Format::Tar => Body::Plain(sink),
+        Format::TarZst => zstd::stream::write::Encoder::new(sink, ZSTD_LEVEL)
+            .map(|encoder| Body::Zstd(Box::new(encoder)))
+            .map_err(|e| Error::io("cannot start the compression", &e))?,
+    };
+    let mut tar = tar::Builder::new(body);
     tar.follow_symlinks(false);
 
     let mut entries = 0usize;
@@ -64,9 +81,10 @@ pub fn pack(root: &Path, max_bytes: u64) -> Result<Packed> {
     let mut skipped = Vec::new();
     let too_large = |entries: usize| {
         Error::invalid(format!(
-            "the source archive is larger than {} (compressed) after {entries} files; exclude build output, \
+            "the source archive is larger than {}{} after {entries} files; exclude build output, \
              dependencies and data with {} or .gitignore",
             crate::output::format_bytes(max_bytes),
+            if format == Format::TarZst { " (compressed)" } else { "" },
             brand::IGNORE_FILE
         ))
     };
@@ -129,8 +147,10 @@ pub fn pack(root: &Path, max_bytes: u64) -> Result<Packed> {
     }
 
     let finish = |e: io::Error| failed(&root, &e, entries);
-    let encoder = tar.into_inner().map_err(finish)?;
-    let mut sink = encoder.finish().map_err(finish)?;
+    let mut sink = match tar.into_inner().map_err(finish)? {
+        Body::Plain(sink) => sink,
+        Body::Zstd(encoder) => encoder.finish().map_err(finish)?,
+    };
     sink.file.flush().map_err(finish)?;
     sink.file.rewind().map_err(finish)?;
     let sha256 = sink.hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
@@ -230,6 +250,28 @@ fn is_executable(meta: &std::fs::Metadata) -> bool {
 #[cfg(not(unix))]
 fn is_executable(_meta: &std::fs::Metadata) -> bool {
     false
+}
+
+/// Where the tar goes.
+enum Body {
+    Plain(Sink),
+    Zstd(Box<zstd::stream::write::Encoder<'static, Sink>>),
+}
+
+impl Write for Body {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Self::Plain(sink) => sink.write(buf),
+            Self::Zstd(encoder) => encoder.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Self::Plain(sink) => sink.flush(),
+            Self::Zstd(encoder) => encoder.flush(),
+        }
+    }
 }
 
 /// Writes the archive to the file while hashing it and enforcing the limit.
