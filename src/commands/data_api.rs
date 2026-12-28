@@ -49,6 +49,7 @@ fn change(enabled: Option<bool>, args: &DataApiSettingArgs) -> Value {
         ("max_rows", args.max_rows.map(Value::from)),
         ("anon_exact_count", args.anon_exact_count.map(Value::from)),
         ("realtime", args.realtime.map(Value::from)),
+        ("realtime_private_only", args.realtime_private_only.map(Value::from)),
         ("anon_timeout_ms", ms(args.anon_timeout)),
         ("user_timeout_ms", ms(args.user_timeout)),
         ("server_timeout_ms", ms(args.server_timeout)),
@@ -161,7 +162,8 @@ fn setting_fields(v: &Value) -> Vec<(&'static str, String)> {
     ];
     // A server from before these two says nothing of them.
     if v["realtime"].is_boolean() {
-        fields.push(("Realtime", on(&v["realtime"])));
+        let only = v["realtime"] == true && v["realtime_private_only"] == true;
+        fields.push(("Realtime", if only { "on, private channels only".to_owned() } else { on(&v["realtime"]) }));
     }
     if let (Some(anon), Some(user), Some(server)) =
         (v["anon_timeout_ms"].as_u64(), v["user_timeout_ms"].as_u64(), v["server_timeout_ms"].as_u64())

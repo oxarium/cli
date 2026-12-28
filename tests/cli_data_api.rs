@@ -128,6 +128,8 @@ fn realtime_is_a_setting_and_a_column() {
     on["realtime"] = json!(true);
     list["data"][0]["realtime"] = json!(true);
     list["data"][1]["realtime"] = json!(false);
+    let mut private = on.clone();
+    private["realtime_private_only"] = json!(true);
     let mock = Mock::start(vec![
         ok(on.clone()),
         ok(advice()),
@@ -135,6 +137,9 @@ fn realtime_is_a_setting_and_a_column() {
         ok(list),
         held("realtime on"),
         ok(setting(true)),
+        ok(advice()),
+        held("realtime: private channels only"),
+        ok(private),
         ok(advice()),
     ]);
     let sb = mock.sandbox();
@@ -152,6 +157,12 @@ fn realtime_is_a_setting_and_a_column() {
     let out = sb.run(&["data-api", "show", "--project", PROJECT], "");
     out.expect(0);
     assert!(!out.stdout.contains("Realtime"), "a server from before it: {}", out.stdout);
+    let out = sb.run(&["data-api", "configure", "--realtime-private-only", "true", "--project", PROJECT], "");
+    out.expect(10);
+    assert_eq!(body(&mock.requests()[7]), json!({"realtime_private_only": true}));
+    let out = sb.run(&["data-api", "show", "--project", PROJECT], "");
+    out.expect(0);
+    assert!(line(&out.stdout, "Realtime").ends_with("on, private channels only"), "{}", out.stdout);
 }
 
 #[test]
