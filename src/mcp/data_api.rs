@@ -37,6 +37,9 @@ pub struct DataApiUpdateArgs {
     pub max_rows: Option<u32>,
     /// Whether callers who are not signed in may ask for exact counts.
     pub anon_exact_count: Option<bool>,
+    /// Realtime (/realtime/v1): messages between the app's users, and changes of the tables in the publication
+    /// supabase_realtime. Whoever has the publishable key can then join any channel, listen and send: tell the user.
+    pub realtime: Option<bool>,
     /// How long a request may take in the database when nobody is signed in (1000-60000 ms). With a long limit a few
     /// visitors can hold all of the project's database connections.
     #[schemars(range(min = 1000, max = 60000))]
@@ -63,6 +66,7 @@ impl DataApiUpdateArgs {
             ("server_bypasses_rls", self.server_bypasses_rls.map(Value::from)),
             ("max_rows", self.max_rows.map(Value::from)),
             ("anon_exact_count", self.anon_exact_count.map(Value::from)),
+            ("realtime", self.realtime.map(Value::from)),
             ("anon_timeout_ms", self.anon_timeout_ms.map(Value::from)),
             ("user_timeout_ms", self.user_timeout_ms.map(Value::from)),
             ("server_timeout_ms", self.server_timeout_ms.map(Value::from)),

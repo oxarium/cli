@@ -121,6 +121,39 @@ fn objects_while_it_is_off_are_what_switching_on_opens() {
     assert!(line("public.logs").ends_with("rls off"), "{}", out.stdout);
 }
 
+/// A server that knows Realtime says it of the project and of each table.
+#[test]
+fn realtime_is_a_setting_and_a_column() {
+    let (mut on, mut list) = (setting(true), objects());
+    on["realtime"] = json!(true);
+    list["data"][0]["realtime"] = json!(true);
+    list["data"][1]["realtime"] = json!(false);
+    let mock = Mock::start(vec![
+        ok(on.clone()),
+        ok(advice()),
+        ok(on),
+        ok(list),
+        held("realtime on"),
+        ok(setting(true)),
+        ok(advice()),
+    ]);
+    let sb = mock.sandbox();
+    let line = |text: &str, name: &str| text.lines().find(|l| l.contains(name)).unwrap_or_default().to_owned();
+    let out = sb.run(&["data-api", "show", "--project", PROJECT], "");
+    out.expect(0);
+    assert!(line(&out.stdout, "Realtime").ends_with("on"), "{}", out.stdout);
+    let out = sb.run(&["data-api", "objects", "--project", PROJECT], "");
+    out.expect(0);
+    let ends = |name: &str, end: &[&str]| line(&out.stdout, name).split_whitespace().collect::<Vec<_>>().ends_with(end);
+    assert!(ends("public.orders", &["on"]) && ends("public.logs", &["off", "rls", "off"]), "{}", out.stdout);
+    let out = sb.run(&["data-api", "configure", "--realtime", "true", "--project", PROJECT], "");
+    out.expect(10);
+    assert_eq!(body(&mock.requests()[4]), json!({"realtime": true}));
+    let out = sb.run(&["data-api", "show", "--project", PROJECT], "");
+    out.expect(0);
+    assert!(!out.stdout.contains("Realtime"), "a server from before it: {}", out.stdout);
+}
+
 #[test]
 fn a_change_is_a_request_that_waits() {
     let detail = "switch the Data API on; in production 2 tables open, 1 without a policy, 3 stay closed";

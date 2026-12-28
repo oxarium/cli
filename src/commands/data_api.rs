@@ -48,6 +48,7 @@ fn change(enabled: Option<bool>, args: &DataApiSettingArgs) -> Value {
         ("server_bypasses_rls", args.server_bypasses_rls.map(Value::from)),
         ("max_rows", args.max_rows.map(Value::from)),
         ("anon_exact_count", args.anon_exact_count.map(Value::from)),
+        ("realtime", args.realtime.map(Value::from)),
         ("anon_timeout_ms", ms(args.anon_timeout)),
         ("user_timeout_ms", ms(args.user_timeout)),
         ("server_timeout_ms", ms(args.server_timeout)),
@@ -158,7 +159,10 @@ fn setting_fields(v: &Value) -> Vec<(&'static str, String)> {
         ("Rows a request", value_text(&v["max_rows"])),
         ("Visitors' counts", if v["anon_exact_count"] == true { "exact" } else { "estimated" }.to_owned()),
     ];
-    // A server from before the limits has none.
+    // A server from before these two says nothing of them.
+    if v["realtime"].is_boolean() {
+        fields.push(("Realtime", on(&v["realtime"])));
+    }
     if let (Some(anon), Some(user), Some(server)) =
         (v["anon_timeout_ms"].as_u64(), v["user_timeout_ms"].as_u64(), v["server_timeout_ms"].as_u64())
     {
@@ -197,14 +201,25 @@ fn objects(ctx: &Ctx, session: &Session, project: &ProjectRef) -> Result<Exit> {
         if api.raw["enabled"] != true {
             ctx.out.note("The Data API is off. This is what switching it on opens.");
         }
-        let rows: Vec<Vec<String>> = v["data"].as_array().into_iter().flatten().map(object_row).collect();
-        ctx.out.table(&["object", "kind", "state", "visitors", "users", "why"], &rows);
+        let all = v["data"].as_array().map_or(&[][..], Vec::as_slice);
+        // A server from before Realtime says nothing of it.
+        let realtime = all.iter().any(|o| o["realtime"].is_boolean());
+        let mut head = vec!["object", "kind", "state", "visitors", "users", "realtime", "why"];
+        let mut rows: Vec<Vec<String>> = all.iter().map(object_row).collect();
+        if !realtime {
+            head.remove(REALTIME_AT);
+            rows.iter_mut().for_each(|row| drop(row.remove(REALTIME_AT)));
+        }
+        ctx.out.table(&head, &rows);
         if v["truncated"] == true {
             ctx.out.note(&format!("Only the first {} are listed.", rows.len()));
         }
     });
     Ok(Exit::Ok)
 }
+
+/// The column of [`object_row`] that says whether a table's changes are told.
+const REALTIME_AT: usize = 5;
 
 fn object_row(o: &Value) -> Vec<String> {
     let words = |v: &Value| value_text(v).replace('_', " ");
@@ -215,6 +230,7 @@ fn object_row(o: &Value) -> Vec<String> {
         words(&o["state"]),
         value_text(&o["anon"]),
         value_text(&o["authenticated"]),
+        o["realtime"].as_bool().map_or("", |on| if on { "on" } else { "off" }).to_owned(),
         words(&o["reason"]),
     ]
 }

@@ -1946,6 +1946,10 @@ pub struct DataApiSettingArgs {
     /// Whether callers who are not signed in may ask for exact counts
     #[arg(long, value_name = "true|false")]
     pub anon_exact_count: Option<bool>,
+    /// Realtime (/realtime/v1): messages between the app's users, and changes of the tables in the publication
+    /// supabase_realtime. Whoever has the publishable key can then join any channel, listen and send
+    #[arg(long, value_name = "true|false")]
+    pub realtime: Option<bool>,
     /// How long a request may take in the database when nobody is signed in, 1s to 60s (with a long limit a few
     /// visitors can hold all of the project's connections)
     #[arg(long, value_name = "DURATION", value_parser = parse_request_time)]
