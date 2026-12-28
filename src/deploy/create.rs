@@ -6,6 +6,7 @@ use std::path::Path;
 use serde_json::{Map, Value, json};
 
 use super::{archive, config, docker, migrations, sdk};
+use crate::api::apps::AppSource;
 use crate::api::models::{Deployment, DeploymentCreated, Meta};
 use crate::api::{Client, Json};
 use crate::brand;
@@ -67,9 +68,10 @@ pub fn images_source(dir: &Path, loaded: &config::Loaded, images: &docker::Image
 }
 
 /// `source` of a deployment of the linked repository: a commit, else the newest one of a branch, else of the
-/// production branch.
-pub fn repository_source(branch: Option<&str>, commit: Option<&str>) -> Value {
-    let mut source = Map::from_iter([("type".to_owned(), json!("git"))]);
+/// production branch. `file`: its compose file that runs, with what is said about it.
+pub fn repository_source(branch: Option<&str>, commit: Option<&str>, file: Option<&AppSource>) -> Value {
+    let mut source = file.map(AppSource::body).unwrap_or_default();
+    source.insert("type".to_owned(), json!("git"));
     if let Some(branch) = branch {
         source.insert("branch".to_owned(), json!(branch));
     }
@@ -93,8 +95,34 @@ pub fn without_upload(created: Json<DeploymentCreated>) -> Json<Deployment> {
     Json { value: created.value.deployment, raw }
 }
 
+/// An older server knows no compose file of a repository, and would look for an app in the code instead.
+pub fn builds_compose(meta: &Meta) -> Result<()> {
+    if meta.has("compose_builds") {
+        return Ok(());
+    }
+    Err(Error::invalid(
+        "this server does not build what a compose file of a repository lists. That comes with version 0.3.0, on a server \
+         that builds",
+    ))
+}
+
+/// The same where the code comes from here. A server without an object storage has no place for it.
+pub fn builds_compose_from_here(meta: &Meta) -> Result<()> {
+    builds_compose(meta)?;
+    if meta.has("builds") {
+        return Ok(());
+    }
+    Err(Error::invalid(format!(
+        "this server builds the Git repository that a project is linked to, and has no place for code that is sent to it. \
+         Link the repository in the project's settings, push, then `{} deploy --from-git --compose <file>` with the file's \
+         path in the repository",
+        brand::BIN_NAME
+    )))
+}
+
 /// Packs the directory, creates the deployment, uploads the archive and
-/// starts it. `request` holds everything but `source`.
+/// starts it. `request` holds everything but the archive; its `source` says
+/// which compose file is built, if one is.
 pub fn upload(
     client: &Client,
     environment_id: &str,
@@ -140,10 +168,14 @@ pub fn upload_to(
         format_bytes(packed.raw_bytes),
         format_bytes(packed.size_bytes)
     )));
-    request.insert(
-        "source".to_owned(),
-        json!({ "type": "upload", "sha256": packed.sha256, "size_bytes": packed.size_bytes }),
-    );
+    let mut source = Map::new();
+    source.insert("type".to_owned(), json!("upload"));
+    source.insert("sha256".to_owned(), json!(packed.sha256));
+    source.insert("size_bytes".to_owned(), json!(packed.size_bytes));
+    if let Some(Value::Object(more)) = request.remove("source") {
+        source.extend(more);
+    }
+    request.insert("source".to_owned(), Value::Object(source));
     let created = client.create_deployment(environment_id, &Value::Object(request), reason)?;
     let id = created.value.deployment.id.clone();
     let sent = (|| {
@@ -220,9 +252,14 @@ mod tests {
     #[test]
     fn the_linked_repository_is_asked_for_by_commit_by_branch_or_as_it_is() {
         let sha = "a1".repeat(20);
-        assert_eq!(repository_source(None, None), json!({"type": "git"}));
-        assert_eq!(repository_source(Some("next"), None), json!({"type": "git", "branch": "next"}));
-        assert_eq!(repository_source(None, Some(&sha)), json!({"type": "git", "sha": sha}));
+        assert_eq!(repository_source(None, None, None), json!({"type": "git"}));
+        assert_eq!(repository_source(Some("next"), None, None), json!({"type": "git", "branch": "next"}));
+        assert_eq!(repository_source(None, Some(&sha), None), json!({"type": "git", "sha": sha}));
+        let file = AppSource { compose_file: Some("compose.yaml".into()), ..AppSource::default() };
+        assert_eq!(
+            repository_source(Some("next"), None, Some(&file)),
+            json!({"type": "git", "branch": "next", "compose_file": "compose.yaml"})
+        );
         assert!(is_git_sha(&sha));
         assert!(!is_git_sha("a1b2c3"));
         assert!(!is_git_sha(&"A1".repeat(20)));

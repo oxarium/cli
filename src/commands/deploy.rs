@@ -9,12 +9,14 @@ use std::time::Duration;
 use serde_json::{Map, Value, json};
 
 use super::{Ctx, Session, apps};
-use crate::api::models::{Deployment, Environment, FoundApp, ServiceRuntime};
+use crate::api::models::{Deployment, Environment, ServiceRuntime};
 use crate::api::{Client, Json, PageRequest, collect_pages};
-use crate::apps::explained;
+use crate::apps::source::{Asked, place_in_repository};
+use crate::apps::{explained, findings, needs_its_code};
 use crate::brand;
 use crate::cli::{DeployArgs, WaitArgs};
 use crate::context::{ProjectRef, approvals_page};
+use crate::deploy::choice::Picked;
 use crate::deploy::create::{self, Notice};
 use crate::deploy::needs::{self, Reader};
 use crate::deploy::progress::{self, Follow, Followed};
@@ -82,7 +84,7 @@ pub fn finish(ctx: &Ctx, client: &Client, deployment: Json<Deployment>, wait: &W
     Ok(finished(ctx, client, deployment, wait, false)?.0)
 }
 
-/// `asks`: the next thing on the terminal is a question about the apps that it found, so no hint says how to name them.
+/// `asks`: somebody at the terminal is asked next for what it could not know, so no hint says how to name that.
 fn finished(ctx: &Ctx, client: &Client, deployment: Json<Deployment>, wait: &WaitArgs, asks: bool) -> Result<Ended> {
     if !ctx.out.is_json() {
         let d = &deployment.value;
@@ -298,50 +300,97 @@ pub fn run(ctx: &Ctx, mut args: DeployArgs) -> Result<Exit> {
             "--app {name:?}: it takes the name of an app that a deployment of this repository has listed, such as web"
         )));
     }
-    if let Some(file) = &args.file {
-        return deploy_compose(ctx, &args, file);
+    // The compose file of the repository that runs, with what was said about it.
+    let mut whole = None;
+    match args.file.take() {
+        Some(file) if args.from_git => {
+            let place = place_in_repository(&file).ok_or_else(|| {
+                Error::usage(
+                    "with --from-git, --compose takes the path of a file in the linked repository, counted from its top, \
+                     such as docker-compose.yml",
+                )
+            })?;
+            let asked = Asked::repository(&place, args.compose.settings.as_deref())?;
+            whole = Some(apps::answered(asked, &args.compose, &args.own_database)?);
+        }
+        Some(file) => match deploy_compose(ctx, &args, &file)? {
+            Sent::Text(exit) => return Ok(exit),
+            Sent::NeedsItsCode(dir, asked) => (args.dir, whole) = (Some(dir), Some(*asked)),
+        },
+        None if !args.compose.answers.set.is_empty() || args.compose.answers.env_file.is_some() => {
+            return Err(Error::usage(format!(
+                "--set and --env-file answer what a compose file asks for (--compose); `{} vars` sets the variables of \
+                 other projects",
+                brand::BIN_NAME
+            )));
+        }
+        None => {}
     }
-    if !args.compose.answers.set.is_empty() || args.compose.answers.env_file.is_some() {
-        return Err(Error::usage(format!(
-            "--set and --env-file answer what a compose file asks for (--compose); `{} vars` sets the variables of other \
-             projects",
-            brand::BIN_NAME
-        )));
-    }
-    let asks = !ctx.out.is_json() && prompt::interactive();
+    let mut rounds = if !ctx.out.is_json() && prompt::interactive() { apps::ROUNDS } else { 0 };
     loop {
+        let asks = rounds > 0;
         let (exit, deployment) = if args.from_git {
-            deploy_repository(ctx, &args, asks)
+            deploy_repository(ctx, &args, whole.as_ref(), asks)
         } else {
-            deploy_directory(ctx, &args, &images, asks)
+            deploy_directory(ctx, &args, &images, whole.as_ref(), asks)
         }?;
-        let found = choice::apps(&deployment.value);
-        if !asks || found.is_empty() {
+        if !asks || !answer(ctx, &deployment.value, &mut args.app, &mut whole)? {
             return Ok(exit);
         }
-        let Some(names) = choose(ctx, found)? else {
-            return Ok(exit);
-        };
-        args.app = names;
+        rounds -= 1;
     }
 }
 
-/// Which of several apps run, said at the terminal. `None`: nobody says it.
-fn choose(ctx: &Ctx, found: &[FoundApp]) -> Result<Option<Vec<String>>> {
-    let likely = choice::likely(found).map(|app| display(&app.name)).unwrap_or_default();
-    while let Some(answer) = prompt::answer(&format!("Which of them should run? [{likely}] "))? {
-        match choice::picked(found, &answer) {
-            Ok(names) => return Ok(Some(names)),
-            Err(word) => {
-                ctx.out.warn(&format!("{:?} is none of them; a space stands between two names", display(&word)))
+/// Asks for what a deployment could not know: what of its repository runs, or what the compose file in there has no value
+/// for. `false`: there is nothing to ask, or nobody answers.
+fn answer(ctx: &Ctx, d: &Deployment, apps: &mut Vec<String>, whole: &mut Option<Asked>) -> Result<bool> {
+    if choice::is_open(d) {
+        match choose(ctx, d)? {
+            Some(Picked::Apps(names)) => {
+                (*apps, *whole) = (names, None);
+                return Ok(true);
             }
+            Some(Picked::File(file)) => {
+                apps.clear();
+                *whole = Some(Asked::repository(&file, None)?);
+            }
+            None => return Ok(false),
+        }
+    }
+    let file = d.source.compose_file.as_deref().filter(|_| needs::asks_for_values(d));
+    if whole.is_none()
+        && let Some(file) = file
+    {
+        *whole = Some(Asked::repository(file, None)?);
+    }
+    let Some(asked) = whole.as_mut().filter(|_| choice::is_open(d) || file.is_some()) else { return Ok(false) };
+    let session = ctx.session()?;
+    let client = &session.client;
+    let workspace_id = client.project(&d.project_id)?.value.workspace_id;
+    apps::look(ctx, asked, false, |source| client.check_found(&workspace_id, &d.id, source))?;
+    Ok(true)
+}
+
+/// What of a repository runs, said at the terminal. `None`: nobody says it, or nothing should.
+fn choose(ctx: &Ctx, d: &Deployment) -> Result<Option<Picked>> {
+    while let Some(answer) = prompt::answer(&choice::question(d))? {
+        match choice::picked(d, &answer) {
+            Ok(picked) => return Ok(picked),
+            Err(why) => ctx.out.warn(&why),
         }
     }
     Ok(None)
 }
 
-/// The project directory: images that are named or built here, or its files for the instance to build.
-fn deploy_directory(ctx: &Ctx, args: &DeployArgs, images: &docker::Images, asks: bool) -> Result<Ended> {
+/// The project directory: images that are named or built here, or its files for the instance to build. `whole`: everything
+/// in this compose file of it.
+fn deploy_directory(
+    ctx: &Ctx,
+    args: &DeployArgs,
+    images: &docker::Images,
+    whole: Option<&Asked>,
+    asks: bool,
+) -> Result<Ended> {
     let session = ctx.session()?;
     let client = &session.client;
     let dir = project_dir(&session, args.dir.as_deref())?;
@@ -368,6 +417,10 @@ fn deploy_directory(ctx: &Ctx, args: &DeployArgs, images: &docker::Images, asks:
         client.create_deployment(&env.id, &Value::Object(request), ctx.reason())?
     } else {
         let meta = client.meta()?.value;
+        if let Some(asked) = whole {
+            create::builds_compose_from_here(&meta)?;
+            request.insert("source".to_owned(), Value::Object(asked.source.body()));
+        }
         match meta.registry_host.clone().filter(|_| !meta.has("builds")) {
             // A server that builds nothing itself but has a registry (a self-hosted server): the
             // images are built here and pushed there.
@@ -414,6 +467,9 @@ fn asked_for(args: &DeployArgs) -> Map<String, Value> {
     if args.empty_disks {
         request.insert("empty_disks".to_owned(), json!(true));
     }
+    if args.without_backup {
+        request.insert("without_backup".to_owned(), json!(true));
+    }
     if !args.app.is_empty() {
         request.insert("apps".to_owned(), json!(args.app));
     }
@@ -433,11 +489,14 @@ fn say_where(ctx: &Ctx, what: &str, project: &ProjectRef, env: &Environment, arg
 
 /// `--from-git`: the instance fetches the repository that the project is linked to, and builds it. What it took is said
 /// by the deployment, so nothing of the working directory goes with it.
-fn deploy_repository(ctx: &Ctx, args: &DeployArgs, asks: bool) -> Result<Ended> {
+fn deploy_repository(ctx: &Ctx, args: &DeployArgs, whole: Option<&Asked>, asks: bool) -> Result<Ended> {
     let branch = args.git_branch.as_deref().or(args.preview.as_deref());
-    let source = create::repository_source(branch, args.git_sha.as_deref());
+    let source = create::repository_source(branch, args.git_sha.as_deref(), whole.map(|asked| &asked.source));
     let session = ctx.session()?;
     let client = &session.client;
+    if whole.is_some() {
+        create::builds_compose(&client.meta()?.value)?;
+    }
     let (project, env) = destination(ctx, &session, args)?;
     let mut request = asked_for(args);
     request.insert("source".to_owned(), source);
@@ -446,26 +505,59 @@ fn deploy_repository(ctx: &Ctx, args: &DeployArgs, asks: bool) -> Result<Ended> 
     finished(ctx, client, create::without_upload(created), &args.wait, asks)
 }
 
+/// What became of a compose file on this machine.
+enum Sent {
+    /// Its text was all that the server needed.
+    Text(Exit),
+    /// It builds something, or mounts a file that lies beside it: the folder that has all of that, and the file in there.
+    NeedsItsCode(PathBuf, Box<Asked>),
+}
+
 /// `--compose`: the services of a compose file, in a project that exists.
-fn deploy_compose(ctx: &Ctx, args: &DeployArgs, file: &Path) -> Result<Exit> {
+fn deploy_compose(ctx: &Ctx, args: &DeployArgs, file: &Path) -> Result<Sent> {
     let mut asked = apps::asked(None, Some(file), &args.compose, &args.own_database)?;
     let session = ctx.session()?;
     let client = &session.client;
     let (project, env) = destination(ctx, &session, args)?;
+    let with_its_code = |asked: &Asked| -> Result<Option<Sent>> {
+        let whole = asked.with_its_code(args.compose.settings.as_deref())?;
+        Ok(whole.map(|(dir, whole)| Sent::NeedsItsCode(dir, Box::new(whole))))
+    };
+    // A project that runs one of its repository takes the next one in the same way, and no text alone.
+    let runs_one = || client.project_app(&project.id).is_ok_and(|app| app.value.file.is_some());
+    if args.without_backup
+        && runs_one()
+        && let Some(sent) = with_its_code(&asked)?
+    {
+        return Ok(sent);
+    }
     let request = request(asked.dir.as_deref().unwrap_or(Path::new(".")), args);
     say_where(ctx, &asked.file, &project, &env, args);
     apps::found_note(ctx, &asked);
-    let created = asked
-        .send(|source| {
-            let mut request = request.clone();
-            let mut source = source.body();
-            source.insert("type".to_owned(), json!("compose"));
-            request.insert("source".to_owned(), Value::Object(source));
-            client.deploy_compose(&env.id, request, ctx.reason())
-        })
-        .map_err(|e| explained(e, &asked.file))?;
+    let created = asked.send(|source| {
+        let mut request = request.clone();
+        let mut source = source.body();
+        source.insert("type".to_owned(), json!("compose"));
+        request.insert("source".to_owned(), Value::Object(source));
+        client.deploy_compose(&env.id, request, ctx.reason())
+    });
+    let created = match created {
+        Ok(created) => created,
+        Err(refusal) => {
+            // An older server says itself what to do instead.
+            let builds = || client.meta().is_ok_and(|meta| meta.value.has("compose_builds"));
+            let needs = needs_its_code(&findings(&refusal)) && builds();
+            return match with_its_code(&asked)? {
+                Some(sent) if needs || (refusal.code() == "conflict" && runs_one()) => {
+                    ctx.out.note(&format!("{} needs the code around it, so that goes along", display(&asked.file)));
+                    Ok(sent)
+                }
+                _ => Err(explained(refusal, &asked.file)),
+            };
+        }
+    };
     apps::unused_note(ctx, &asked);
-    finish(ctx, client, create::without_upload(created), &args.wait)
+    finish(ctx, client, create::without_upload(created), &args.wait).map(Sent::Text)
 }
 
 /// `--dir`, else the directory that holds `.oxa/`, else the working directory.

@@ -106,7 +106,7 @@ fn add(ctx: &Ctx, args: &AddonsAddArgs) -> Result<Exit> {
         previews: args.previews.map(|previews| previews.as_str().to_owned()),
     };
     let mut asked = Asked::app(&args.app);
-    asked.answer(args.answers.env_file.as_deref(), pairs("--set", &args.answers.set)?)?;
+    asked.answer(args.answers.env_file.as_deref(), pairs("--set", "NAME=VALUE", &args.answers.set)?)?;
     let session = ctx.session()?;
     let client = &session.client;
     let (project, env) = target(ctx, &session)?;
@@ -155,7 +155,7 @@ fn starts(ctx: &Ctx, client: &Client, addon: &Json<Addon>, wait: &WaitArgs) -> R
 
 fn set(ctx: &Ctx, args: &AddonsSetArgs) -> Result<Exit> {
     let mut asked = Asked::installed();
-    asked.answer(args.env_file.as_deref(), pairs("addons set", &args.values)?)?;
+    asked.answer(args.env_file.as_deref(), pairs("addons set", "NAME=VALUE", &args.values)?)?;
     let previews = args.previews.map(|previews| previews.as_str().to_owned());
     let wish = AddonWish { previews, ..AddonWish::default() };
     let session = ctx.session()?;

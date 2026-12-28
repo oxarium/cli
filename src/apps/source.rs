@@ -6,7 +6,7 @@
 
 use std::collections::BTreeSet;
 use std::fs::File;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
@@ -39,6 +39,8 @@ pub struct Asked {
     pub found: Option<PathBuf>,
     /// The directory of the compose file.
     pub dir: Option<PathBuf>,
+    /// The settings that somebody gave one by one, above those of a file.
+    by_hand: Map<String, Value>,
     /// The names that came from an `.env` file. The compose file need not use them.
     from_env_file: BTreeSet<String>,
     /// Those that it did not use.
@@ -64,6 +66,14 @@ impl Asked {
         }
         let source = AppSource { compose: Some(text), ..AppSource::default() };
         Ok(Self { source, ..Self::installed() })
+    }
+
+    /// A compose file of the repository that is deployed, by its path there. The settings beside it come with the code:
+    /// `settings` lie over them.
+    pub fn repository(path: &str, settings: Option<&Path>) -> Result<Self> {
+        let settings = settings.map(settings_of).transpose()?;
+        let source = AppSource { compose_file: Some(path.to_owned()), settings, ..AppSource::default() };
+        Ok(Self { source, file: path.to_owned(), ..Self::default() })
     }
 
     /// A compose file, a directory that has one, or stdin (`-`). Without `settings`, the `oxarium.json` beside it.
@@ -142,14 +152,56 @@ impl Asked {
         else {
             return Err(Error::usage(format!("{text:?} is not SERVICE:PORT, such as app:3000")));
         };
-        let settings = self.source.settings.get_or_insert_with(Map::new);
-        settings.insert("web".to_owned(), json!([{ "service": service, "port": port }]));
+        self.put("web", json!([{ "service": service, "port": port }]));
         Ok(())
+    }
+
+    /// What runs once before a new version of a service starts, by the service's name: this and nothing else. Without a
+    /// command nothing runs before that one.
+    pub fn release(&mut self, commands: Vec<(String, String)>) {
+        let commands = commands.into_iter().map(|(service, command)| (service, command.trim().to_owned()));
+        let commands: Map<String, Value> = commands
+            .filter(|(_, command)| !command.is_empty())
+            .map(|(service, command)| (service, json!(command)))
+            .collect();
+        self.put("release", Value::Object(commands));
+    }
+
+    fn put(&mut self, setting: &str, value: Value) {
+        self.source.settings.get_or_insert_with(Map::new).insert(setting.to_owned(), value.clone());
+        self.by_hand.insert(setting.to_owned(), value);
     }
 
     /// Runs this Postgres of the file as its own container.
     pub fn own_database(&mut self, service: &str) {
         self.source.managed.insert(service.to_owned(), false);
+    }
+
+    /// The repository around the compose file, and the file's path in it: the whole one that Git knows, as what the file
+    /// builds can be anywhere in it, else its directory. `None`: it came from stdin.
+    pub fn in_repository(&self) -> Option<(PathBuf, String)> {
+        let dir = self.dir.as_ref()?.canonicalize().ok()?;
+        let name = Path::new(&self.file).file_name()?;
+        // Somebody who keeps their settings in Git has everything of theirs in that repository.
+        let home = std::env::home_dir().and_then(|home| home.canonicalize().ok());
+        let is_top = |above: &&Path| above.join(".git").exists() && Some(*above) != home.as_deref();
+        let top = dir.ancestors().find(is_top).unwrap_or(&dir).to_owned();
+        let path = dir.strip_prefix(&top).ok()?.join(name);
+        let parts: Option<Vec<&str>> = path.iter().map(|part| part.to_str()).collect();
+        Some((top, parts?.join("/")))
+    }
+
+    /// The same as a file of the repository around it, for a server that builds what is in there, and the top of that.
+    /// The settings beside the file come with the code, so only those are sent that somebody has named.
+    pub fn with_its_code(&self, settings: Option<&Path>) -> Result<Option<(PathBuf, Self)>> {
+        let Some((top, path)) = self.in_repository() else { return Ok(None) };
+        let mut whole = Self::repository(&path, settings)?;
+        for (setting, value) in &self.by_hand {
+            whole.put(setting, value.clone());
+        }
+        whole.source.values = self.source.values.clone();
+        whole.source.managed = self.source.managed.clone();
+        Ok(Some((top, whole)))
     }
 
     /// The name of a project for it: that of the settings, else of its directory, as Docker Compose does it.
@@ -192,12 +244,23 @@ impl Asked {
     }
 }
 
-/// `NAME=VALUE`, as `argument` takes them.
-pub fn pairs(argument: &str, arguments: &[String]) -> Result<Vec<(String, String)>> {
+/// A file as the repository around it calls it: `./deploy/compose.yaml` is `deploy/compose.yaml`. `None`: that is no path
+/// from its top.
+pub fn place_in_repository(path: &Path) -> Option<String> {
+    let named = |part| match part {
+        Component::Normal(name) => name.to_str(),
+        _ => None,
+    };
+    let parts: Option<Vec<&str>> = path.components().filter(|part| *part != Component::CurDir).map(named).collect();
+    parts.map(|parts| parts.join("/")).filter(|path| !(path.is_empty() || path == "-"))
+}
+
+/// `NAME=VALUE`, as `argument` takes them. `form`: how messages call it.
+pub fn pairs(argument: &str, form: &str, arguments: &[String]) -> Result<Vec<(String, String)>> {
     let pair = |(n, text): (usize, &String)| match text.split_once('=') {
         Some((name, value)) => Ok((name.to_owned(), value.to_owned())),
         // Its text is not repeated: a password whose name was forgotten looks the same.
-        None => Err(Error::usage(format!("{argument} takes NAME=VALUE, and number {} has no `=`", n + 1))),
+        None => Err(Error::usage(format!("{argument} takes {form}, and number {} has no `=`", n + 1))),
     };
     arguments.iter().enumerate().map(pair).collect()
 }
@@ -263,6 +326,50 @@ mod tests {
     }
 
     #[test]
+    fn the_repository_around_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let top = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(top.join("shop/deploy")).unwrap();
+        std::fs::write(top.join("shop/deploy/compose.yaml"), "services: {a: {build: ..}}\n").unwrap();
+        let of = |path: &str| Asked::file(&top.join(path), None).unwrap().in_repository().unwrap();
+        assert_eq!(of("shop/deploy"), (top.join("shop/deploy"), "compose.yaml".to_owned()));
+        // Git knows a larger one.
+        std::fs::create_dir(top.join("shop/.git")).unwrap();
+        assert_eq!(of("shop/deploy/compose.yaml"), (top.join("shop"), "deploy/compose.yaml".to_owned()));
+        assert!(Asked::text("services: {}".into()).unwrap().in_repository().is_none());
+
+        let asked = Asked::repository("deploy/compose.yaml", None).unwrap();
+        assert_eq!(Value::Object(asked.source.body()), json!({"compose_file": "deploy/compose.yaml"}));
+        assert_eq!(asked.file, "deploy/compose.yaml");
+
+        // What lies beside it comes with the code.
+        std::fs::write(top.join("shop/deploy/oxarium.json"), r#"{"name": "Shop"}"#).unwrap();
+        let mut asked = Asked::file(&top.join("shop/deploy"), None).unwrap();
+        asked.answer(None, [("TITLE".to_owned(), "Corner".to_owned())]).unwrap();
+        asked.own_database("db");
+        let (dir, whole) = asked.with_its_code(None).unwrap().unwrap();
+        assert_eq!(dir, top.join("shop"));
+        assert_eq!(
+            Value::Object(whole.source.body()),
+            json!({"compose_file": "deploy/compose.yaml", "values": {"TITLE": "Corner"}, "managed": {"db": false}})
+        );
+        // What somebody has said beside that is not in it.
+        asked.web("a:80").unwrap();
+        asked.release(vec![("a".to_owned(), " npm run migrate ".to_owned()), ("b".to_owned(), " ".to_owned())]);
+        let by_hand = json!({"web": [{"service": "a", "port": 80}], "release": {"a": "npm run migrate"}});
+        let (_, whole) = asked.with_its_code(None).unwrap().unwrap();
+        assert_eq!(whole.source.settings, by_hand.as_object().cloned());
+        std::fs::write(top.join("other.json"), r#"{"memory": 300, "release": {"c": "make tables"}}"#).unwrap();
+        let (_, whole) = asked.with_its_code(Some(&top.join("other.json"))).unwrap().unwrap();
+        let settings = whole.source.settings.unwrap();
+        assert_eq!((&settings["memory"], &settings["release"]), (&json!(300), &by_hand["release"]));
+        // Nothing runs, also not what was found.
+        asked.release(vec![("a".to_owned(), String::new())]);
+        let (_, whole) = asked.with_its_code(None).unwrap().unwrap();
+        assert_eq!(whole.source.settings.unwrap()["release"], json!({}));
+    }
+
+    #[test]
     fn what_is_not_settings_is_told_without_its_text() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("oxarium.json");
@@ -285,7 +392,8 @@ mod tests {
         std::fs::write(&path, "# mine\nDB_PASSWORD=hunter2\ntz=UTC\nURL='https://a?b=c'\n").unwrap();
         let mut asked = Asked::app(" Umami ");
         assert_eq!(asked.source.slug.as_deref(), Some("umami"));
-        let by_hand = pairs("--set", &["tz=Asia/Jakarta".into(), "KEY=a=b".into(), "EMPTY=".into()]).unwrap();
+        let by_hand = ["tz=Asia/Jakarta".into(), "KEY=a=b".into(), "EMPTY=".into()];
+        let by_hand = pairs("--set", "NAME=VALUE", &by_hand).unwrap();
         asked.answer(Some(&path), by_hand).unwrap();
         let values: Vec<(&str, &str)> = asked.source.values.iter().map(|(k, v)| (&**k, &**v)).collect();
         assert_eq!(
@@ -301,7 +409,7 @@ mod tests {
         assert!(!format!("{asked:?}").contains("hunter2"));
 
         // Whoever forgets the name before a password does not read it in a log afterwards.
-        let error = pairs("--set", &["A=b".into(), "hunter3".into()]).unwrap_err().to_string();
+        let error = pairs("--set", "NAME=VALUE", &["A=b".into(), "hunter3".into()]).unwrap_err().to_string();
         assert!(error.contains("number 2") && !error.contains("hunter3"), "{error}");
         assert!(asked.set("1A", "x").is_err() && asked.set("a-b", "x").is_err());
         assert!(asked.set("BIG", &"x".repeat(VALUE_MAX + 1)).is_err());

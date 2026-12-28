@@ -20,7 +20,7 @@ use crate::prompt;
 use crate::sanitize::display;
 
 /// How often somebody is asked for answers before the command ends with what is missing.
-const ROUNDS: usize = 4;
+pub const ROUNDS: usize = 4;
 const NAME_MAX: usize = 60;
 
 pub fn run(ctx: &Ctx, args: AppsArgs) -> Result<Exit> {
@@ -127,7 +127,11 @@ fn installed(ctx: &Ctx) -> Result<Exit> {
 }
 
 fn installed_fields(app: &ProjectApp) -> Vec<(&'static str, String)> {
-    let from = app.slug.clone().unwrap_or_else(|| "a compose file of your own".to_owned());
+    let from = match (&app.slug, &app.file) {
+        (Some(slug), _) => slug.clone(),
+        (None, Some(file)) => format!("{file} of its repository"),
+        (None, None) => "a compose file of your own".to_owned(),
+    };
     let mut fields = vec![("App", format!("{} ({from})", app.name)), ("Installed", short_time(&app.installed_at))];
     if app.slug.is_some() {
         let update = app.update.as_ref();
@@ -154,18 +158,26 @@ pub fn asked(slug: Option<&str>, file: Option<&Path>, args: &ComposeArgs, own_da
         return Err(Error::usage("only one file can come from stdin"));
     }
     // clap lets these pass beside an app of the store, which excludes a file.
-    if file.is_none() && (args.settings.is_some() || args.web.is_some()) {
-        return Err(Error::usage("--settings and --web go with a compose file"));
+    if file.is_none() && (args.settings.is_some() || args.web.is_some() || !args.release.is_empty()) {
+        return Err(Error::usage("--settings, --web and --release go with a compose file"));
     }
-    let mut asked = match (file, slug) {
+    let asked = match (file, slug) {
         (Some(file), _) => Asked::file(file, args.settings.as_deref())?,
         (None, Some(slug)) => Asked::app(slug),
         (None, None) => Asked::installed(),
     };
+    answered(asked, args, own_databases)
+}
+
+/// With the answers and the choices of the arguments.
+pub fn answered(mut asked: Asked, args: &ComposeArgs, own_databases: &[String]) -> Result<Asked> {
     if let Some(web) = &args.web {
         asked.web(web)?;
     }
-    asked.answer(args.answers.env_file.as_deref(), pairs("--set", &args.answers.set)?)?;
+    if !args.release.is_empty() {
+        asked.release(pairs("--release", "SERVICE=COMMAND", &args.release)?);
+    }
+    asked.answer(args.answers.env_file.as_deref(), pairs("--set", "NAME=VALUE", &args.answers.set)?)?;
     for service in own_databases {
         asked.own_database(service);
     }
@@ -332,12 +344,21 @@ pub fn look(
     for line in apps::open_lines(&check, &asked.file) {
         ctx.out.line(&line);
     }
+    if apps::needs_its_code(&check.errors)
+        && ctx.session()?.client.meta().is_ok_and(|meta| meta.value.has("compose_builds"))
+    {
+        ctx.out.note(&format!(
+            "hint: it needs the code around it, which `{BIN_NAME} deploy --compose <file>` sends along. That runs it in a \
+             project that exists: `{BIN_NAME} projects create <name>`"
+        ));
+    }
     Err(Error::invalid(match (apps::only_answers_missing(&check), apps::web_open(&check)) {
         (true, None) => "it needs these answers first: --set NAME=VALUE or --env-file FILE",
         (true, Some(_)) => {
             "it needs these answers first: --set NAME=VALUE or --env-file FILE, and --web SERVICE:PORT for the web page"
         }
         (false, _) if apps::is_addon(&check) => "it cannot be added like this",
+        (false, _) if asked.source.compose_file.is_some() => "it cannot run like this",
         (false, _) => "the app cannot be installed like this",
     }))
 }
