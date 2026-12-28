@@ -119,14 +119,26 @@ impl Client {
         self.get(&format!("/v1/projects/{}/services", id_segment("project", project_id)?))
     }
 
-    pub fn create_service(&self, project_id: &str, body: &Value, reason: Option<&str>) -> Result<Json<Service>> {
+    /// `201` made, `202` held (token): production is built with it from the next deployment on.
+    pub fn create_service(
+        &self,
+        project_id: &str,
+        body: &Value,
+        reason: Option<&str>,
+    ) -> Result<Change<Json<Service>>> {
         let path = format!("/v1/projects/{}/services", id_segment("project", project_id)?);
-        self.write(Method::Post, &path, body, reason)
+        self.change_json(Method::Post, &path, Some(body), &reason_only(reason))
     }
 
-    pub fn update_service(&self, service_id: &str, body: &Value, reason: Option<&str>) -> Result<Json<Service>> {
+    /// `200` changed, `202` held (token).
+    pub fn update_service(
+        &self,
+        service_id: &str,
+        body: &Value,
+        reason: Option<&str>,
+    ) -> Result<Change<Json<Service>>> {
         let path = format!("/v1/services/{}", id_segment("service", service_id)?);
-        self.write(Method::Patch, &path, body, reason)
+        self.change_json(Method::Patch, &path, Some(body), &reason_only(reason))
     }
 
     /// Human-only in the API (tokens get 403).

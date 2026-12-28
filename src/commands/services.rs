@@ -75,11 +75,16 @@ pub fn run(ctx: &Ctx, cmd: ServicesCmd) -> Result<Exit> {
             if let Some(config) = config {
                 body.insert("config".to_owned(), config);
             }
-            let service = client.create_service(&project.id, &Value::Object(body), ctx.reason())?;
-            ctx.show(&service, |s| {
-                ctx.out.success(&format!("Created {} service {} ({})", display(&s.kind), display(&s.name), s.id));
-                ctx.out.note(&format!("It runs after the next deployment: `{BIN_NAME} deploy`."));
-            });
+            match client.create_service(&project.id, &Value::Object(body), ctx.reason())? {
+                Change::Applied(service) => ctx.show(&service, |s| {
+                    ctx.out.success(&format!("Created {} service {} ({})", display(&s.kind), display(&s.name), s.id));
+                    ctx.out.note(&format!("It runs after the next deployment: `{BIN_NAME} deploy`."));
+                }),
+                Change::Held(approval) => {
+                    ctx.out.held(&approval);
+                    return Ok(Exit::HeldForApproval);
+                }
+            }
         }
         ServicesCmd::Update { name, root, .. } => {
             let service = definition(client, &project.id, &name)?;
@@ -90,11 +95,16 @@ pub fn run(ctx: &Ctx, cmd: ServicesCmd) -> Result<Exit> {
             if let Some(config) = config {
                 body.insert("config".to_owned(), config);
             }
-            let updated = client.update_service(&service.id, &Value::Object(body), ctx.reason())?;
-            ctx.show(&updated, |s| {
-                ctx.out.success(&format!("Updated service {}", display(&s.name)));
-                ctx.out.note("The change applies with the next deployment.");
-            });
+            match client.update_service(&service.id, &Value::Object(body), ctx.reason())? {
+                Change::Applied(updated) => ctx.show(&updated, |s| {
+                    ctx.out.success(&format!("Updated service {}", display(&s.name)));
+                    ctx.out.note("The change applies with the next deployment.");
+                }),
+                Change::Held(approval) => {
+                    ctx.out.held(&approval);
+                    return Ok(Exit::HeldForApproval);
+                }
+            }
         }
         ServicesCmd::Delete { name, confirm } => {
             let service = definition(client, &project.id, &name)?;

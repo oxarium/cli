@@ -934,6 +934,42 @@ fn services_list_scale_and_restart() {
     assert_eq!(body(&reqs[10]), json!({"service_ids": [SERVICE]}));
 }
 
+/// Production is built with a definition from the next deployment on, so a token's change of one waits for a yes.
+#[test]
+fn definitions_of_services_are_made_changed_and_held() {
+    let jobs = json!({"id": SERVICE, "project_id": PROJECT, "name": "jobs", "kind": "worker", "root": ".",
+                      "config": {}, "config_keys_from_file": [], "created_at": "2026-12-12T09:00:00Z",
+                      "updated_at": "2026-12-12T09:00:00Z"});
+    let list = || ok(json!({"data": [jobs.clone()]}));
+    let mock = Mock::start(vec![
+        held("service.update", "New worker jobs, from the next deployment on"),
+        list(),
+        held("service.update", "jobs, from its next deployment on: root \"jobs\""),
+        created(jobs.clone()),
+        list(),
+        ok(jobs.clone()),
+    ]);
+    let sb = mock.sandbox();
+    let commands =
+        [&["services", "create", "jobs", "--kind", "worker"][..], &["services", "update", "jobs", "--root", "jobs"]];
+    for command in commands {
+        let out = sb.run(&with(command), "");
+        out.expect(10);
+        assert!(out.stdout.contains("waiting for approval") && out.stdout.contains(APPROVAL), "{}", out.stdout);
+        assert!(out.all_output().contains("Nothing was changed yet"), "{}", out.all_output());
+    }
+    for (command, said) in commands.into_iter().zip(["Created worker service jobs", "Updated service jobs"]) {
+        let out = sb.run(&with(command), "");
+        out.expect(0);
+        assert!(out.all_output().contains(said), "{}", out.all_output());
+    }
+    let reqs = mock.requests();
+    assert!(reqs[0].line.starts_with(&format!("POST /v1/projects/{PROJECT}/services ")), "{}", reqs[0].line);
+    assert_eq!(body(&reqs[0]), json!({"name": "jobs", "kind": "worker"}));
+    assert!(reqs[2].line.starts_with(&format!("PATCH /v1/services/{SERVICE} ")), "{}", reqs[2].line);
+    assert_eq!(body(&reqs[2]), json!({"root": "jobs"}));
+}
+
 #[test]
 fn tier_limits_and_unknown_services_are_explained() {
     let limit = json!({"type": "about:blank", "title": "Tier limit", "status": 422, "code": "tier_limit_exceeded",
