@@ -8,6 +8,7 @@ use serde_json::json;
 use crate::api::Json;
 use crate::api::models::{Deployment, DeploymentNeeds, List, NeededAddon, NeededDisk, Variable};
 use crate::brand::{BIN_NAME, CONFIG_FILE};
+use crate::deploy::choice;
 use crate::error::Result;
 use crate::sanitize::display;
 
@@ -61,7 +62,7 @@ pub fn missing(
         asks.then(variables).and_then(Result::ok).map(|list| list.value.data.into_iter().map(|one| one.key).collect());
     let mut lines: Vec<String> = disks.into_iter().map(|disk| disk_text(disk, there.as_ref(), reader)).collect();
     if !needs.build.is_empty() {
-        lines.push(build_text(d, needs));
+        lines.push(build_text(d, needs, reader));
     }
     let there = there.unwrap_or_default();
     for addon in needs.addons.iter().filter(|addon| !leads_to(&addon.variables, &there)) {
@@ -73,9 +74,19 @@ pub fn missing(
     }
     let unset: Vec<&String> = needs.variables.iter().map(|one| &one.key).filter(|key| !there.contains(*key)).collect();
     if !unset.is_empty() {
-        lines.push(variables_text(&unset, reader));
+        lines.push(match d.source.compose_file.as_deref() {
+            Some(file) => values_text(d, file, &unset, reader),
+            None => variables_text(&unset, reader),
+        });
     }
     lines
+}
+
+/// A compose file of the repository has names without a value: nothing of it can begin, and nobody at a terminal has
+/// been asked.
+pub fn asks_for_values(d: &Deployment) -> bool {
+    let missing = d.needs.as_ref().is_some_and(|needs| !needs.variables.is_empty());
+    missing && d.status == "failed" && d.source.compose_file.is_some()
 }
 
 /// Whether a variable says where it is. Its port or its user alone leads nowhere.
@@ -131,7 +142,7 @@ fn disk_text(disk: &NeededDisk, there: Option<&BTreeSet<String>>, reader: Reader
 }
 
 /// One word of a command that somebody copies into their shell, whatever a repository has put into it.
-fn word(text: &str) -> String {
+pub(super) fn word(text: &str) -> String {
     let is_plain = |c: char| c.is_ascii_alphanumeric() || "/._:-".contains(c);
     if !text.is_empty() && text.chars().all(is_plain) {
         text.to_owned()
@@ -140,10 +151,17 @@ fn word(text: &str) -> String {
     }
 }
 
-fn build_text(d: &Deployment, needs: &DeploymentNeeds) -> String {
+fn build_text(d: &Deployment, needs: &DeploymentNeeds, reader: Reader) -> String {
+    let hidden = names(needs.build.iter());
+    if let Some(file) = d.source.compose_file.as_deref() {
+        let how = match reader {
+            Reader::Person => format!("`{BIN_NAME} vars build {}` shows it to them", hidden.join(" ")),
+            Reader::Agent => "envvar_set with build: true and without a value shows it to them".to_owned(),
+        };
+        return format!("for the build: {}. {} names what builds do not see; {how}", hidden.join(", "), display(file));
+    }
     let failed = d.builds.iter().find(|build| build.state == "failed").or(d.builds.first());
     let service = failed.map_or_else(|| "<service>".to_owned(), |build| display(&build.service_name));
-    let hidden = names(needs.build.iter());
     let list: Vec<String> = hidden.iter().map(|name| format!("\"{name}\"")).collect();
     format!(
         "for the build: {}. It names what builds do not see; `build_env = [{}]` under [services.{service}] in \
@@ -153,14 +171,38 @@ fn build_text(d: &Deployment, needs: &DeploymentNeeds) -> String {
     )
 }
 
+/// `A, B and 3 more`.
+fn some_of(all: &[String]) -> String {
+    let more = all.len().saturating_sub(NAMES_MAX);
+    let some = all[..all.len() - more].join(", ");
+    if more == 0 { some } else { format!("{some} and {more} more") }
+}
+
+/// What a compose file asks for. Given with the deployment, one yes is enough for all of it.
+fn values_text(d: &Deployment, file: &str, unset: &[&String], reader: Reader) -> String {
+    let (all, file) = (names(unset.iter().copied()), display(file));
+    match reader {
+        Reader::Person => format!(
+            "{}: {file} has no value for them. `{} --compose {} --set NAME=VALUE` gives one, and --env-file <file> \
+             takes them from a .env",
+            some_of(&all),
+            choice::command(d),
+            word(&file)
+        ),
+        Reader::Agent => format!(
+            "{}: {file} has no value for them. Ask the user for them, never make one up, then call deploy_create with \
+             `compose_file` \"{file}\" and `values`, or with `env_file` for secrets.",
+            all.join(", ")
+        ),
+    }
+}
+
 fn variables_text(unset: &[&String], reader: Reader) -> String {
     let all = names(unset.iter().copied());
     match reader {
         Reader::Person => {
-            let more = all.len().saturating_sub(NAMES_MAX);
-            let some = all[..all.len() - more].join(", ");
-            let more = if more == 0 { String::new() } else { format!(" and {more} more") };
-            format!("{some}{more}: its example of a .env or its code names them. `{BIN_NAME} vars set <KEY>` sets one")
+            let some = some_of(&all);
+            format!("{some}: its example of a .env or its code names them. `{BIN_NAME} vars set <KEY>` sets one")
         }
         Reader::Agent => format!(
             "{}: its example of a .env or its code names them, and nobody has set them. Ask the user for the values \

@@ -451,6 +451,10 @@ pub struct ComposeArgs {
     /// The service and port of the web page, when the compose file leaves it open
     #[arg(long, value_name = "SERVICE:PORT", requires = "file")]
     pub web: Option<String>,
+    /// Run this once before a new version of the service starts, such as its migrations. It takes the place of everything
+    /// that was found for that; without a command nothing runs
+    #[arg(long, value_name = "SERVICE=COMMAND", requires = "file")]
+    pub release: Vec<String>,
     #[command(flatten)]
     pub answers: AnswerArgs,
 }
@@ -461,7 +465,8 @@ pub struct AnswerArgs {
     /// Answer a question of the app (visible in the shell's history; for secrets use --env-file)
     #[arg(long, value_name = "NAME=VALUE")]
     pub set: Vec<String>,
-    /// Answers from a .env file ("-" reads stdin); names that the app does not use are left out
+    /// Answers from a .env file ("-" reads stdin). Names that the app does not use are left out; with a compose file whose
+    /// code is built, all of them become variables of the project
     #[arg(long, value_name = "PATH")]
     pub env_file: Option<PathBuf>,
 }
@@ -650,12 +655,13 @@ pub struct DeployArgs {
     /// Build here instead of on the instance
     #[arg(long, value_enum, value_name = "WHERE")]
     pub build: Option<BuildMode>,
-    /// Deploy the services of a compose file, or of its directory ("-" reads stdin)
+    /// Deploy the services of a compose file, or of its directory ("-" reads stdin). What it builds comes from the
+    /// repository around it, which the instance builds. With --from-git it is a file of the linked repository
     #[arg(long = "compose", value_name = "PATH", conflicts_with_all = ["image", "build", "dir"])]
     pub file: Option<PathBuf>,
     /// Deploy the linked Git repository, which the instance fetches and builds itself: its production branch,
     /// or --git-branch, or --git-sha
-    #[arg(long, conflicts_with_all = ["image", "build", "file", "dir", "pull_request"])]
+    #[arg(long, conflicts_with_all = ["image", "build", "dir", "pull_request"])]
     pub from_git: bool,
     /// Of several apps in one repository, one that runs: a deployment that found them lists their names. Each becomes a
     /// service of its own; repeat it for more
@@ -670,6 +676,10 @@ pub struct DeployArgs {
     /// back first]
     #[arg(long, conflicts_with = "file")]
     pub empty_disks: bool,
+    /// Do not back up the disks first, in a project that runs a compose file of its repository: for one whose backup
+    /// fails
+    #[arg(long, conflicts_with_all = ["image", "build"])]
+    pub without_backup: bool,
     /// The project directory [default: the linked directory, else the working directory]
     #[arg(long, value_name = "PATH")]
     pub dir: Option<PathBuf>,
@@ -1316,6 +1326,15 @@ pub enum VarsCmd {
         /// Read the value from a file (used as is, including line breaks)
         #[arg(long, value_name = "PATH")]
         from_file: Option<PathBuf>,
+    },
+    /// Let builds see variables too, not only the app when it runs; their values stay
+    Build {
+        /// Variable keys
+        #[arg(required = true, value_name = "KEY")]
+        keys: Vec<String>,
+        /// Builds no longer see them
+        #[arg(long)]
+        off: bool,
     },
     /// Delete a variable
     #[command(visible_aliases = ["rm", "delete"])]
@@ -2493,15 +2512,23 @@ mod tests {
         let args = apps(&["apps", "update", "-f", ".", "--web", "app:80", "--again"]);
         let Some(AppsCmd::Update(update)) = args.cmd else { panic!("{args:?}") };
         assert!(update.again && update.file.is_some() && update.compose.web.is_some());
+        let args = parse(&["deploy", "--compose", ".", "--release", "app=make tables", "--release", "b="]);
+        let Command::Deploy(deploy) = args.unwrap().command else { panic!("no deploy") };
+        assert_eq!(deploy.compose.release, ["app=make tables", "b="]);
 
         let kind = |args: &[&str]| parse(args).unwrap_err().kind();
         assert_eq!(kind(&["apps", "install"]), ErrorKind::MissingRequiredArgument);
         assert_eq!(kind(&["apps", "install", "umami", "-f", "x.yml"]), ErrorKind::ArgumentConflict);
         assert_eq!(kind(&["apps", "update", "--web", "app:80"]), ErrorKind::MissingRequiredArgument);
+        assert_eq!(kind(&["deploy", "--release", "app=make tables"]), ErrorKind::MissingRequiredArgument);
         assert_eq!(kind(&["deploy", "--compose", ".", "--build", "local"]), ErrorKind::ArgumentConflict);
         assert_eq!(kind(&["deploy", "--own-database", "db"]), ErrorKind::MissingRequiredArgument);
         assert_eq!(kind(&["deploy", "--compose", ".", "--empty-disks"]), ErrorKind::ArgumentConflict);
         assert!(parse(&["deploy", "--compose", ".", "--set", "A=b", "--own-database", "db", "--no-wait"]).is_ok());
+        assert!(
+            parse(&["deploy", "--from-git", "--compose", "compose.yaml", "--web", "app:80", "--set", "A=b"]).is_ok()
+        );
+        assert!(parse(&["deploy", "--from-git", "--without-backup"]).is_ok());
     }
 
     #[test]

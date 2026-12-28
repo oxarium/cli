@@ -644,6 +644,45 @@ fn managed_variables_are_listed_and_refused() {
     assert!(reqs.iter().filter(|r| r.line.starts_with("PUT ")).count() == 1);
 }
 
+#[test]
+fn builds_see_the_variables_that_somebody_shows_them() {
+    let one = |key: &str, build: bool| {
+        json!({"key": key, "managed": false, "build": build, "updated_by": null,
+                                              "updated_at": "2026-12-28T09:00:00Z"})
+    };
+    let mock = Mock::start(vec![
+        ok(environments()),
+        ok(json!({"data": [one("TITLE", true), one("API_KEY", false)]})),
+        ok(environments()),
+        ok(one("API_KEY", true)),
+        ok(one("TITLE", true)),
+        ok(environments()),
+        ok(one("TITLE", false)),
+        ok(environments()),
+        ok(one("API_KEY", true)),
+    ]);
+    let sb = mock.sandbox();
+    let vars = |args: &[&str]| sb.run(&[&["vars"], args, &["--project", PROJECT, "--env", "production"]].concat(), "");
+    let out = vars(&["list"]);
+    out.expect(0);
+    let seen: Vec<&str> = out.stdout.lines().filter(|line| line.contains("see it")).collect();
+    assert!(matches!(seen[..], [line] if line.starts_with("TITLE")), "{}", out.stdout);
+    vars(&["build", "API_KEY", "TITLE"]).expect(0);
+    vars(&["build", "TITLE", "--off"]).expect(0);
+    vars(&["build", "NOT A KEY"]).expect(5);
+
+    let mut client = mcp(&sb);
+    let shown = client.call("envvar_set", tool_args(json!({"key": "API_KEY", "build": true})));
+    assert_eq!(structured(&shown)["status"], "applied", "{shown}");
+    assert_eq!(client.call("envvar_set", tool_args(json!({"key": "API_KEY"})))["isError"], true);
+    let reqs = mock.requests();
+    for (n, key, build) in [(3, "API_KEY", true), (4, "TITLE", true), (6, "TITLE", false), (8, "API_KEY", true)] {
+        assert!(reqs[n].line.starts_with(&format!("PUT /v1/environments/{ENV}/variables/{key} ")), "{}", reqs[n].line);
+        assert_eq!(body(&reqs[n]), json!({"build": build}), "no value goes along");
+    }
+    assert_eq!(reqs.len(), 9);
+}
+
 // ---------------------------------------------------------------- MCP
 
 fn mcp(sb: &Sandbox) -> McpClient {

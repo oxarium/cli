@@ -57,7 +57,8 @@ migration_import builds a preview from Supabase or Biome and/or Vercel and, by d
 when the verification passes; production and DNS change only after a human approves migration_cutover's \
 request. Never report a cutover as done while its status is \"held_for_approval\". \
 An app (apps_search) or a compose file installs as a project of its own: call apps_check first and show its \
-summary. Ask the user for everything in `needs`; never make an answer up. How to sign in to a new app the \
+summary. Ask the user for everything in `needs`; never make an answer up. A compose file that builds its services \
+runs from its code: deploy_create with `compose_file`. How to sign in to a new app the \
 first time is shown only in the dashboard, on `app_page`. It is backed up every night and before each \
 update. apps_restore brings a backup back; tell the user first when the app's database is not in it. \
 What a service writes beside its code is gone with the next deployment, unless it lies on a disk (`disks` under the \
@@ -373,7 +374,7 @@ impl Server {
 
     #[tool(
         name = "apps_check",
-        description = "What installing an app or a compose file, or updating a project's app, would create and still needs.",
+        description = "What an app, a compose file (also one in deployed code) or an app's update would create and still needs.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn apps_check(&self, Parameters(args): Parameters<AppsCheckArgs>) -> CallToolResult {

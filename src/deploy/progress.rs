@@ -49,14 +49,49 @@ pub fn status_text(status: &str) -> &'static str {
     }
 }
 
-/// What to do about a deployment that failed.
+/// What somebody at a terminal does about a deployment that failed.
 pub fn failure_hint(d: &Deployment) -> Option<String> {
-    if let Some(which) = choice::hint(d, Reader::Person) {
+    hint_for(d, Reader::Person)
+}
+
+/// What to do about a deployment that failed.
+pub fn hint_for(d: &Deployment, reader: Reader) -> Option<String> {
+    if let Some(which) = choice::hint(d, reader) {
         return Some(which);
     }
     let message = d.status_message.as_deref()?;
     let of_addon = d.addon.as_ref().and_then(|addon| addon_hint(message, &display(&addon.name)));
-    of_addon.or_else(|| hint(message).map(str::to_owned))
+    let of_file = || d.source.compose_file.as_ref().and_then(|file| file_hint(message, &display(file), d, reader));
+    of_addon.or_else(of_file).or_else(|| hint(message).map(str::to_owned))
+}
+
+/// Where a project that runs a compose file of its repository needs other words.
+fn file_hint(message: &str, file: &str, d: &Deployment, reader: Reader) -> Option<String> {
+    let deploy = choice::command(d);
+    Some(match message {
+        "release_command_failed" => match reader {
+            Reader::Person => format!(
+                "What runs once before a service starts exited with an error; `oxa deployments logs <id>` shows its \
+                 output. `{deploy} --compose {} --release SERVICE=COMMAND` runs another one, and none without a command.",
+                needs::word(file)
+            ),
+            Reader::Agent => format!(
+                "What runs once before a service starts exited with an error; logs_query with this `deployment` shows its \
+                 output. deploy_create with `compose_file` \"{file}\" and `settings` {{\"release\": {{\"SERVICE\": \
+                 \"COMMAND\"}}}} runs another one, and none with {{\"release\": {{}}}}."
+            ),
+        },
+        "config_invalid" => format!("{file} cannot run like this; the detail says why. Nothing was built."),
+        "backup_failed" => format!(
+            "The backup before it failed, so the app was left as it is. `oxa apps backups` says why; `{deploy} \
+             --without-backup` goes on without one."
+        ),
+        "restore_failed" => format!(
+            "The disks could not be brought back, so everything was left as it is. Where a lost server took them with \
+             it, `{deploy} --empty-disks` begins with empty ones."
+        ),
+        _ => return None,
+    })
 }
 
 /// Where the one of an add-on needs other words than the project's own.
@@ -459,6 +494,25 @@ mod tests {
         assert!(failed("unhealthy", Value::Null).contains("$PORT"));
         assert_eq!(failed("insufficient_capacity", redis()), failed("insufficient_capacity", Value::Null));
         assert!(failed("internal", redis()).is_empty());
+    }
+
+    #[test]
+    fn a_hint_says_how_something_else_runs_before_a_service() {
+        let failed = |source: Value, reader: Reader| {
+            let message = "release_command_failed";
+            let d = deployment(json!({"status": "failed", "status_message": message, "source": source}));
+            hint_for(&d.value, reader).unwrap()
+        };
+        let file = || json!({"type": "git", "compose_file": "deploy/compose.yml"});
+        let person = failed(file(), Reader::Person);
+        assert!(person.contains("`oxa deploy --from-git --compose deploy/compose.yml --release SERVICE="), "{person}");
+        let agent = failed(file(), Reader::Agent);
+        assert!(
+            agent.contains(r#"`compose_file` "deploy/compose.yml" and `settings` {"release": {"SERVICE": "#),
+            "{agent}"
+        );
+        // The one of a single app stands in its settings.
+        assert!(!failed(json!({"type": "git"}), Reader::Person).contains("--compose"));
     }
 
     #[test]

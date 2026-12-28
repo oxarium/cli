@@ -110,9 +110,21 @@ pub struct CheckedService {
     /// Its name in the project.
     pub name: String,
     pub compose_name: String,
+    /// Of a built one the name that the file gives it, or nothing.
     pub image: String,
+    /// It comes out of the project's repository.
+    pub built: bool,
     /// It runs once to its end, and others wait for it.
     pub job: bool,
+}
+
+/// What runs once before a new version of a service starts, such as its migrations.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct AppRelease {
+    /// Its name in the compose file.
+    pub service: String,
+    pub command: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -169,6 +181,7 @@ pub struct AppCheck {
     pub services: Vec<CheckedService>,
     pub volumes: Vec<CheckedVolume>,
     pub databases: Vec<AppDatabase>,
+    pub release: Vec<AppRelease>,
     /// The first is the app's address.
     pub web: Vec<AppPort>,
     /// What the web page of somebody's own file could be.
@@ -226,6 +239,8 @@ pub struct ProjectApp {
     /// `None`: somebody's own file.
     pub slug: Option<String>,
     pub name: String,
+    /// Where its file is in the project's repository.
+    pub file: Option<String>,
     pub update: Option<AppUpdate>,
     pub installed_at: String,
     pub web: Vec<AppAddress>,
@@ -240,6 +255,8 @@ pub struct ProjectApp {
 pub struct AppSource {
     pub slug: Option<String>,
     pub compose: Option<String>,
+    /// The path of a compose file in the repository that is deployed.
+    pub compose_file: Option<String>,
     /// The content of `oxarium.json`, for somebody's own file.
     pub settings: Option<Map<String, Value>>,
     /// `${NAME}` of the file → what stands for it.
@@ -252,7 +269,9 @@ impl fmt::Debug for AppSource {
     /// People keep passwords in compose files, and answers are secrets anyway.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let names: Vec<&String> = self.values.keys().collect();
-        f.debug_struct("AppSource").field("slug", &self.slug).field("values", &names).finish_non_exhaustive()
+        let mut shown = f.debug_struct("AppSource");
+        shown.field("slug", &self.slug).field("compose_file", &self.compose_file).field("values", &names);
+        shown.finish_non_exhaustive()
     }
 }
 
@@ -267,6 +286,7 @@ impl AppSource {
         };
         put("slug", self.slug.as_ref().map(|slug| json!(slug)));
         put("compose", self.compose.as_ref().map(|text| json!(text)));
+        put("compose_file", self.compose_file.as_ref().map(|path| json!(path)));
         put("settings", self.settings.as_ref().map(|settings| json!(settings)));
         put("values", (!self.values.is_empty()).then(|| json!(self.values)));
         put("managed", (!self.managed.is_empty()).then(|| json!(self.managed)));
@@ -337,6 +357,15 @@ impl Client {
         if let Some(id) = project_id {
             body.insert("project_id".to_owned(), json!(id_segment("project", id)?));
         }
+        self.post_slowly(&workspace_path(workspace_id, "/check")?, body, None)
+    }
+
+    /// The same for the compose file that the build of a deployment has found in its repository.
+    pub fn check_found(&self, workspace_id: &str, deployment_id: &str, source: &AppSource) -> Result<Json<AppCheck>> {
+        let mut body = source.body();
+        // The deployment says which one it is.
+        body.remove("compose_file");
+        body.insert("deployment_id".to_owned(), json!(id_segment("deployment", deployment_id)?));
         self.post_slowly(&workspace_path(workspace_id, "/check")?, body, None)
     }
 

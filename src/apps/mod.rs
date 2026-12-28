@@ -71,9 +71,10 @@ fn near(apps: &[AppSummary], slug: &str) -> Vec<String> {
 pub fn plan_lines(check: &AppCheck, file: &str) -> Vec<String> {
     let mut lines = Vec::new();
     for service in &check.services {
+        let image = if service.built { "built from its code".to_owned() } else { display(&service.image) };
         if is_addon(check) {
             let job = if service.job { " (runs once, before the others)" } else { "" };
-            lines.push(format!("service    {}  {}{job}", display(&service.name), display(&service.image)));
+            lines.push(format!("service    {}  {image}{job}", display(&service.name)));
             continue;
         }
         let what = match check.web.iter().enumerate().find(|(_, web)| web.service == service.compose_name) {
@@ -82,12 +83,16 @@ pub fn plan_lines(check: &AppCheck, file: &str) -> Vec<String> {
             None if service.job => "runs once, before the others".to_owned(),
             None => "inside of the app only".to_owned(),
         };
-        lines.push(format!("service    {}  {} ({what})", display(&service.compose_name), display(&service.image)));
+        lines.push(format!("service    {}  {image} ({what})", display(&service.compose_name)));
     }
     lines.extend(addons::given_lines(&check.gives, &check.names));
     lines.extend(check.databases.iter().map(|db| format!("database   {}", display(&database_text(db)))));
     for volume in &check.volumes {
         lines.push(format!("disk       {}  {}", display(&volume.name), display(&volume.services.join(", "))));
+    }
+    for release in &check.release {
+        let service = display(&release.service);
+        lines.push(format!("release    {service}  {} (once, before {service} starts)", display(&release.command)));
     }
     let memory = match (check.memory_mb, check.memory_free_mb) {
         (Some(needs), Some(free)) => Some(format!("{needs} MB; the server has {free} MB free")),
@@ -191,6 +196,13 @@ pub enum Update {
 }
 
 pub fn update(app: &ProjectApp, asked: &Asked, again: bool) -> Result<Update> {
+    if let Some(file) = &app.file {
+        return Err(Error::usage(format!(
+            "this app is from {} in the project's repository: a push updates it, or `{} deploy`",
+            display(file),
+            brand::BIN_NAME
+        )));
+    }
     let file = asked.source.compose.is_some();
     let wanted = again || !asked.source.values.is_empty();
     match &app.slug {
@@ -275,14 +287,30 @@ pub fn ports_text(ports: &[AppPort]) -> String {
     display(&ports.iter().map(|p| format!("{}:{}", p.service, p.port)).collect::<Vec<_>>().join(", "))
 }
 
+/// What the file builds, or a file that it mounts, is beside it: whoever sends its text alone cannot have them.
+fn is_beside(finding: &Finding) -> bool {
+    matches!(finding.code.as_str(), "build_not_here" | "file_not_here")
+}
+
+/// The file needs the repository around it.
+pub fn needs_its_code(findings: &[Finding]) -> bool {
+    findings.iter().any(is_beside)
+}
+
+/// The findings of a refusal.
+pub fn findings(error: &Error) -> Vec<Finding> {
+    let Error::Api(api) = error else { return Vec::new() };
+    let findings = api.raw.get("findings").cloned().unwrap_or(Value::Null);
+    serde_json::from_value(findings).unwrap_or_default()
+}
+
 /// What a refusal says about the file and the answers, a line for each.
 pub fn refusal_lines(error: &Error, file: &str) -> Vec<String> {
     let Error::Api(api) = error else { return Vec::new() };
-    let findings = api.raw.get("findings").cloned().unwrap_or(Value::Null);
-    let findings: Vec<Finding> = serde_json::from_value(findings).unwrap_or_default();
-    let mut lines: Vec<String> = findings.iter().map(|finding| finding_line(finding, file)).collect();
+    let mut lines: Vec<String> = findings(error).iter().map(|finding| finding_line(finding, file)).collect();
     for error in &api.problem.errors {
-        let Some((of, name)) = error.field.split_once('.') else { continue };
+        let field = error.field.strip_prefix("source.").unwrap_or(&error.field);
+        let Some((of, name)) = field.split_once('.') else { continue };
         let name = display(name);
         lines.push(match (of, error.code.as_str()) {
             ("variables" | "names", "taken") => format!("{name}: another variable of the environment has this name"),
