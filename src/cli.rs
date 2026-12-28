@@ -11,7 +11,7 @@ const AFTER_HELP: &str = "\
 Exit codes: 0 ok, 1 error, 2 usage, 3 unauthenticated/forbidden, 4 not found,
 5 conflict/validation, 6 rate limited, 10 held for approval,
 11 rejected, 12 expired (approvals wait, and a deployment whose approval was).
-exec ends with the exit code of the command that it ran.
+exec and sandbox run end with the exit code of the command that they ran.
 
 Environment: OXA_TOKEN, OXA_API_URL override the stored login. OXA_CA_FILE trusts the CA
 in that PEM file (a server with a certificate of its own) instead of the built-in roots.
@@ -163,6 +163,9 @@ pub enum Command {
     Cron(CronCmd),
     /// Run a command in a service, or open a terminal in it
     Exec(Box<ExecArgs>),
+    /// Sandboxes: run code that nobody has read yet, in a container that is thrown away
+    #[command(subcommand, visible_alias = "sandboxes")]
+    Sandbox(SandboxCmd),
     /// Runtime logs of an environment
     Logs(LogsArgs),
     /// Custom domains of an environment
@@ -984,6 +987,107 @@ pub struct ExecArgs {
     /// Run what a human has approved (sends X-Approval-Id)
     #[arg(long, value_name = "APPROVAL_ID", value_parser = parse_uuid)]
     pub approval: Option<String>,
+}
+
+const SANDBOX_HELP: &str = "\
+Examples:
+  oxa sandbox run -- python -c 'print(1)'
+  oxa sandbox run --image node:24-slim --internet --source . -- sh -c 'npm ci && npm test'
+  oxa sandbox run -f plot.py -f data.csv --collect '*.png' -- python plot.py
+  oxa sandbox run --port 8000 --source site -- python -m http.server 8000
+
+It gets nothing of the project: no variable, no database, no service. Pass what it may know with -e.
+Without --image it is Debian with Python, Node, git, curl and ripgrep.
+
+The exit code is the command's own, 124 when its time was over, 127 when the sandbox has no such
+program and 137 when it wanted more memory than there is.";
+
+#[derive(Debug, Subcommand)]
+pub enum SandboxCmd {
+    /// Run a command in a sandbox made for it, or in one that is there
+    Run(Box<SandboxRunArgs>),
+    /// Sandboxes of the environment: those that live, and those of the last seven days
+    #[command(visible_alias = "ls")]
+    List(PageArgs),
+    /// What a command that runs on (--port) has printed so far, and whether it still runs
+    Logs {
+        /// Sandbox id
+        #[arg(value_parser = parse_uuid)]
+        sandbox: String,
+        /// Command id, as `sandbox run --port` has said it
+        #[arg(value_parser = parse_uuid)]
+        command: String,
+    },
+    /// End sandboxes now, with everything in them
+    End {
+        /// Sandbox ids
+        #[arg(required = true, value_parser = parse_uuid)]
+        sandboxes: Vec<String>,
+    },
+}
+
+#[derive(Debug, Args)]
+#[command(after_help = SANDBOX_HELP)]
+pub struct SandboxRunArgs {
+    /// The program and its arguments; no shell reads them
+    #[arg(last = true, required = true)]
+    pub command: Vec<String>,
+    /// Any public image for linux/amd64, e.g. python:3.14-slim
+    #[arg(long, value_name = "IMAGE")]
+    pub image: Option<String>,
+    /// Run it in a sandbox that is there (--keep, --port)
+    #[arg(long = "in", value_name = "ID", value_parser = parse_uuid,
+          conflicts_with_all = ["image", "memory", "cpus", "disk", "internet", "labels"])]
+    pub sandbox: Option<String>,
+    /// Copy a file in, under its own path or another one (repeatable; 6 MB together)
+    #[arg(short = 'f', long = "file", value_name = "PATH[:PATH THERE]")]
+    pub files: Vec<String>,
+    /// Copy a directory in, without what .gitignore names (100 MB)
+    #[arg(long, value_name = "DIR")]
+    pub source: Option<PathBuf>,
+    /// Bring these files back: * and ? within a name, ** over folders (repeatable; 8 MB together)
+    #[arg(long, value_name = "PATTERN", conflicts_with = "port")]
+    pub collect: Vec<String>,
+    /// Where the files that come back go
+    #[arg(long, value_name = "DIR", default_value = "sandbox-files")]
+    pub into: PathBuf,
+    /// A variable for the command: NAME=VALUE, or NAME for the value that it has here (repeatable)
+    // Checked by the command, because clap would print the value.
+    #[arg(short = 'e', long = "var", value_name = "NAME[=VALUE]")]
+    pub variables: Vec<String>,
+    /// Pass on what comes in on stdin (64 KB)
+    #[arg(short = 'i', long, conflicts_with = "port")]
+    pub stdin: bool,
+    /// Where the command and all paths begin [default: /work]
+    #[arg(long, value_name = "PATH")]
+    pub folder: Option<String>,
+    /// Stop the command after this long, 10m at most [default: 1m]
+    #[arg(long, value_name = "DURATION", value_parser = parse_time_limit, conflicts_with = "port")]
+    pub timeout: Option<Duration>,
+    /// Keep the sandbox for so long afterwards, 24h at most [default: not at all, 15m with --port]
+    #[arg(long, value_name = "DURATION", value_parser = parse_time_limit)]
+    pub keep: Option<Duration>,
+    /// Let the command run on, and print an address for this port of it
+    #[arg(long, value_parser = clap::value_parser!(u16).range(1..))]
+    pub port: Option<u16>,
+    /// Ask it as localhost: for Next.js and webpack, whose development servers refuse other names
+    #[arg(long, requires = "port")]
+    pub as_localhost: bool,
+    /// Let it reach the internet, for packages for example. Never the project
+    #[arg(long)]
+    pub internet: bool,
+    /// Memory in MB, 128 to 8192 [default: 512]
+    #[arg(long, value_name = "MB")]
+    pub memory: Option<u64>,
+    /// Processors, 0.25 to 4 [default: 1]
+    #[arg(long, value_name = "N")]
+    pub cpus: Option<f64>,
+    /// Disk in MB, 256 to 10240 [default: 1024]
+    #[arg(long, value_name = "MB")]
+    pub disk: Option<u64>,
+    /// A label for whoever looks for it later: NAME=VALUE (repeatable)
+    #[arg(long = "label", value_name = "NAME=VALUE")]
+    pub labels: Vec<String>,
 }
 
 #[derive(Debug, Args)]

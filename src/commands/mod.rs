@@ -30,6 +30,7 @@ mod members;
 mod migrations;
 mod projects;
 mod repository;
+mod sandboxes;
 mod services;
 mod settings;
 mod users;
@@ -165,6 +166,7 @@ pub fn run(cli: Cli, out: Output) -> Result<Exit> {
         Command::Services(cmd) => services::run(&ctx, cmd),
         Command::Cron(cmd) => services::cron(&ctx, cmd),
         Command::Exec(args) => exec::run(&ctx, *args),
+        Command::Sandbox(cmd) => sandboxes::run(&ctx, cmd),
         Command::Logs(args) => logs::run(&ctx, args),
         Command::Domains(cmd) => domains::run(&ctx, cmd),
         Command::Migrations(cmd) => migrations::run(&ctx, cmd),

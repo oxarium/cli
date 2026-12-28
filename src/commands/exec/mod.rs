@@ -72,7 +72,7 @@ pub fn run(ctx: &Ctx, args: ExecArgs) -> Result<Exit> {
 }
 
 /// `NAME=VALUE`, or `NAME` for the value that it has here.
-fn variable(text: &str) -> Result<(String, String)> {
+pub(super) fn variable(text: &str) -> Result<(String, String)> {
     let (name, value) = text.split_once('=').map_or((text, None), |(name, value)| (name, Some(value)));
     if !is_valid_key(name) {
         return Err(Error::usage(format!("{name:?} is no name of a variable: {KEY_RULE}")));

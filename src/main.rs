@@ -19,6 +19,7 @@ mod identity;
 mod mcp;
 mod output;
 mod prompt;
+mod sandbox;
 mod sanitize;
 mod signals;
 mod socket;
