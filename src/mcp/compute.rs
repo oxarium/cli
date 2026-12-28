@@ -62,7 +62,9 @@ pub struct DeployCreateArgs {
     /// With from_git: the commit to deploy, its full id (40 hex characters).
     pub commit: Option<String>,
     /// Of several apps in one repository, the names of those that run. A deployment that found them has failed with
-    /// detection_failed and lists them in `choice`. Each becomes a service of its own. Not with `images`.
+    /// detection_failed and lists them in `choice`. Each becomes a service of its own. In production they are the
+    /// project's once somebody has approved a deployment with them and it is live: name them with each one until then.
+    /// Not with `images`.
     pub apps: Option<Vec<String>>,
     /// Path of a compose file in the code that is deployed, counted from its top, e.g. "docker-compose.yml": everything
     /// that it starts is built and runs, as the file describes it. apps_check with `deployment` says what a file creates
