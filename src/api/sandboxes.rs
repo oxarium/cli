@@ -1,7 +1,7 @@
 //! Sandboxes: containers for code that nobody has read yet (contract `sandboxes.md`). They get nothing of the project,
 //! so no call here is ever held for an approval.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -22,6 +22,10 @@ pub const STARTING_MAX: Duration = Duration::from_secs(600);
 const GRACE: Duration = Duration::from_secs(90);
 /// The API answers a call that waits after 25 s at the latest.
 const CALL_TIMEOUT: Duration = Duration::from_secs(60);
+/// The first address of a server waits for its certificate: so long it is asked for again, as often as the API says that
+/// it is about to be there.
+const CERTIFICATE: Duration = Duration::from_secs(120);
+const ABOUT_TO_S: u64 = 30;
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
@@ -203,7 +207,19 @@ impl Client {
     /// An address for `port`. `as_localhost`: the program is asked by that name, because it refuses every other.
     pub fn open_sandbox_port(&self, sandbox_id: &str, port: u16, as_localhost: bool) -> Result<Json<SandboxPort>> {
         let body = json!({ "port": port, "as_localhost": as_localhost });
-        self.sandbox_call(&path(sandbox_id, "/ports")?, &body, CALL_TIMEOUT, None)
+        let until = Instant::now() + CERTIFICATE;
+        loop {
+            let asked = self.sandbox_call(&path(sandbox_id, "/ports")?, &body, CALL_TIMEOUT, None);
+            match &asked {
+                Err(Error::Api(no)) if no.problem.code == "no_address" && Instant::now() < until => {
+                    match no.retry_after.filter(|wait| *wait <= ABOUT_TO_S) {
+                        Some(wait) => std::thread::sleep(Duration::from_secs(wait)),
+                        None => return asked,
+                    }
+                }
+                _ => return asked,
+            }
+        }
     }
 
     /// Writes one file. The folders on the way are made.

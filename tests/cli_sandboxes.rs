@@ -258,6 +258,28 @@ fn a_port_gets_an_address_and_the_command_runs_on() {
 }
 
 #[test]
+fn the_first_address_waits_for_its_certificate() {
+    let later = |wait: &str| {
+        let why =
+            json!({"status": 409, "code": "no_address", "title": "Conflict", "detail": "Its certificate is made."});
+        (409, vec![("Retry-After", wait.to_owned())], why.to_string())
+    };
+    let start = || vec![ok(environments()), sandbox("running", json!({})), command("running", json!({}))];
+    let soon = [start(), vec![later("0"), later("0"), port(), command("running", json!({}))]].concat();
+    let mock = Mock::start([soon, start(), vec![later("900"), done()]].concat());
+    let sb = mock.sandbox();
+    let what = ["sandbox", "run", "--port", "8000", "--", "serve"];
+    let out = sb.run(&args(&what), "");
+    out.expect(0);
+    assert_eq!(out.stdout, "https://sbx-1.apps.example.com/?key=k\n");
+    // A quarter of an hour is no wait, and the sandbox is not left behind.
+    let out = sb.run(&args(&what), "");
+    out.expect(5);
+    assert!(out.stderr.contains("Its certificate is made."), "{}", out.stderr);
+    assert_eq!(sent(&mock).last().unwrap(), "DELETE /v1/sandboxes/B");
+}
+
+#[test]
 fn what_lives_what_it_prints_and_its_end() {
     let list = json!({"data": [
         {"id": BOX, "image": "node:24-slim", "state": "running", "memory_mb": 512, "created_at": "2026-12-28T14:00:00Z",
