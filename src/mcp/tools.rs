@@ -7,7 +7,7 @@
 
 use schemars::JsonSchema;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::api::databases::{QueryRequest, RestoreTarget};
 use crate::api::models::{Approval, Database};
@@ -131,8 +131,11 @@ pub struct EnvvarListArgs {
 pub struct EnvvarSetArgs {
     /// Variable key: letters, digits and _; not starting with a digit.
     pub key: String,
-    /// Value (max 32 KiB). Write-only: it is never returned.
-    pub value: String,
+    /// Value (max 32 KiB). Write-only: it is never returned. Leave it out to change only `build`.
+    pub value: Option<String>,
+    /// true: builds see it too, not only the running app. Default: as it is, and for a new one only when its name is
+    /// public by its framework (NEXT_PUBLIC_, VITE_ and the like).
+    pub build: Option<bool>,
     /// Environment name or id, e.g. "production".
     pub environment: String,
     /// Project id, slug or name. Default: the linked project.
@@ -343,9 +346,16 @@ impl Backend {
         if !crate::api::url::is_valid_key(&args.key) {
             return Err(Error::invalid(format!("invalid key: {}", crate::api::url::KEY_RULE)));
         }
+        let mut change = Map::new();
+        change.extend(args.value.as_ref().map(|value| ("value".to_owned(), json!(value))));
+        change.extend(args.build.map(|build| ("build".to_owned(), json!(build))));
+        if change.is_empty() {
+            return Err(Error::invalid("pass `value`, `build` or both"));
+        }
         let project = self.project(args.project.as_deref())?;
         let env = self.resolver()?.environment(&project, Some(&args.environment))?;
-        Ok(match self.client()?.set_variable(&env.id, &args.key, &args.value, args.reason.as_deref())? {
+        let change = Value::Object(change);
+        Ok(match self.client()?.put_variable(&env.id, &args.key, &change, args.reason.as_deref())? {
             Change::Applied(var) => json!({ "status": "applied", "variable": var.raw }),
             Change::Held(approval) => held(&approval),
         })

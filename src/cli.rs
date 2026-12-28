@@ -1317,6 +1317,15 @@ pub enum VarsCmd {
         #[arg(long, value_name = "PATH")]
         from_file: Option<PathBuf>,
     },
+    /// Let builds see variables too, not only the app when it runs; their values stay
+    Build {
+        /// Variable keys
+        #[arg(required = true, value_name = "KEY")]
+        keys: Vec<String>,
+        /// Builds no longer see them
+        #[arg(long)]
+        off: bool,
+    },
     /// Delete a variable
     #[command(visible_aliases = ["rm", "delete"])]
     Unset {

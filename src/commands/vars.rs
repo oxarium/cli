@@ -1,4 +1,4 @@
-//! `vars list|set|unset|import`.
+//! `vars list|set|build|unset|import`.
 //!
 //! Values are write-only: they are read from stdin, a hidden prompt, a file or
 //! a `.env` file, sent once, and never printed, logged or kept.
@@ -14,8 +14,9 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use super::Ctx;
+use crate::api::models::Variable;
 use crate::api::url::{KEY_RULE, is_valid_key};
-use crate::api::{Change, Client};
+use crate::api::{Change, Json};
 use crate::brand::BIN_NAME;
 use crate::cli::VarsCmd;
 use crate::dotenv;
@@ -32,6 +33,7 @@ pub fn run(ctx: &Ctx, cmd: VarsCmd) -> Result<Exit> {
     // Validate local input before any request.
     match &cmd {
         VarsCmd::Set { key, .. } | VarsCmd::Unset { key, .. } => check_key(key)?,
+        VarsCmd::Build { keys, .. } => keys.iter().try_for_each(|key| check_key(key))?,
         VarsCmd::List | VarsCmd::Import { .. } => {}
     }
     let import = match &cmd {
@@ -60,10 +62,11 @@ pub fn run(ctx: &Ctx, cmd: VarsCmd) -> Result<Exit> {
                             None if v.managed => "database".to_owned(),
                             None => String::new(),
                         };
-                        vec![v.key.clone(), managed, short_time(&v.updated_at), by]
+                        let builds = if v.build { "see it" } else { "" };
+                        vec![v.key.clone(), managed, builds.to_owned(), short_time(&v.updated_at), by]
                     })
                     .collect();
-                ctx.out.table(&["key", "managed", "updated", "updated by"], &rows);
+                ctx.out.table(&["key", "managed", "builds", "updated", "updated by"], &rows);
                 let some = |of_addon: bool| list.data.iter().any(|v| v.managed && v.addon.is_some() == of_addon);
                 if some(false) {
                     ctx.out.note(&format!(
@@ -90,6 +93,13 @@ pub fn run(ctx: &Ctx, cmd: VarsCmd) -> Result<Exit> {
                     Ok(Exit::HeldForApproval)
                 }
             }
+        }
+        VarsCmd::Build { keys, off } => {
+            let title = if off { "Builds no longer see" } else { "Builds see" };
+            let keys = keys.into_iter().map(|key| (key, ())).collect();
+            change_each(ctx, &format!("{title} in {target}:"), "done", keys, |key, ()| {
+                client.show_variable_to_builds(&env.id, key, !off, ctx.reason())
+            })
         }
         VarsCmd::Unset { key, yes } => {
             if !yes {
@@ -133,7 +143,9 @@ pub fn run(ctx: &Ctx, cmd: VarsCmd) -> Result<Exit> {
                     if managed.len() == 1 { "it" } else { "them" },
                 )));
             }
-            import_entries(ctx, client, &env.id, &target, entries)
+            change_each(ctx, &format!("Import into {target}:"), "set", entries, |key, value| {
+                client.set_variable(&env.id, key, value, ctx.reason())
+            })
         }
     }
 }
@@ -191,21 +203,23 @@ fn read_dotenv(ctx: &Ctx, file: &Path) -> Result<Vec<(String, String)>> {
     Ok(order.into_iter().filter_map(|k| values.remove(&k).map(|v| (k, v))).collect())
 }
 
-fn import_entries(
+/// One change after the other, up to the first that fails, and what became of them. `done`: the word for one that is
+/// applied.
+fn change_each<T>(
     ctx: &Ctx,
-    client: &Client,
-    env_id: &str,
-    target: &str,
-    entries: Vec<(String, String)>,
+    title: &str,
+    done: &str,
+    entries: Vec<(String, T)>,
+    change: impl Fn(&str, &T) -> Result<Change<Json<Variable>>>,
 ) -> Result<Exit> {
     let mut results: Vec<Value> = Vec::new();
     let mut rows: Vec<Vec<String>> = Vec::new();
     let mut held = false;
     let mut failure = None;
     for (key, value) in entries {
-        match client.set_variable(env_id, &key, &value, ctx.reason()) {
+        match change(&key, &value) {
             Ok(Change::Applied(var)) => {
-                rows.push(vec![key.clone(), "set".into(), String::new()]);
+                rows.push(vec![key.clone(), done.into(), String::new()]);
                 results.push(json!({ "key": key, "status": "applied", "variable": var.raw }));
             }
             Ok(Change::Held(approval)) => {
@@ -223,7 +237,7 @@ fn import_entries(
     if ctx.out.is_json() {
         ctx.out.json_value(&json!({ "data": results }));
     } else {
-        ctx.out.line(&format!("Import into {target}:"));
+        ctx.out.line(title);
         ctx.out.table(&["key", "result", "approval id"], &rows);
         if held {
             ctx.out

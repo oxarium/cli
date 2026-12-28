@@ -187,8 +187,30 @@ impl Client {
         value: &str,
         reason: Option<&str>,
     ) -> Result<Change<Json<Variable>>> {
+        self.put_variable(environment_id, key, &json!({ "value": value }), reason)
+    }
+
+    /// Whether builds see it too. Its value stays.
+    pub fn show_variable_to_builds(
+        &self,
+        environment_id: &str,
+        key: &str,
+        shown: bool,
+        reason: Option<&str>,
+    ) -> Result<Change<Json<Variable>>> {
+        self.put_variable(environment_id, key, &json!({ "build": shown }), reason)
+    }
+
+    /// What `change` has of it: `value`, `build` or both.
+    pub fn put_variable(
+        &self,
+        environment_id: &str,
+        key: &str,
+        change: &Value,
+        reason: Option<&str>,
+    ) -> Result<Change<Json<Variable>>> {
         let path = variable_path(environment_id, key)?;
-        match self.change::<Variable>(Method::Put, &path, Some(&json!({ "value": value })), reason)? {
+        match self.change::<Variable>(Method::Put, &path, Some(change), reason)? {
             Change::Applied(Some(variable)) => Ok(Change::Applied(variable)),
             Change::Applied(None) => Err(Error::invalid_response("empty response body")),
             Change::Held(approval) => Ok(Change::Held(approval)),

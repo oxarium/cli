@@ -137,6 +137,9 @@ pub struct Variable {
     /// The add-on that gives it.
     #[serde(default)]
     pub addon: Option<AddonRef>,
+    /// Builds see it too, not only the running app.
+    #[serde(default)]
+    pub build: bool,
     #[serde(default)]
     pub updated_at: String,
     pub updated_by: Option<Actor>,
