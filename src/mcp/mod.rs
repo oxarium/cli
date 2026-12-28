@@ -13,6 +13,7 @@ mod compute;
 mod data_api;
 mod exec;
 mod imports;
+mod sandboxes;
 mod server;
 mod tools;
 

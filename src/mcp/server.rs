@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::{CallToolResult, Implementation, ServerCapabilities, ServerConfig};
+use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig};
 use rmcp::{ServerHandler, tool, tool_handler, tool_router};
 use serde_json::{Value, json};
 
@@ -26,6 +26,7 @@ use super::compute::{
 use super::data_api::{DataApiArgs, DataApiUpdateArgs};
 use super::exec::ServicesExecArgs;
 use super::imports::{CutoverArgs, ImportArgs, ImportStatusArgs};
+use super::sandboxes::{Picture, SandboxEndArgs, SandboxFileArgs, SandboxRunArgs};
 use super::tools::{
     AlertsListArgs, ApprovalsListArgs, AuditListArgs, Backend, DbArgs, DbQueryArgs, DbRestoreArgs, EnvCreateArgs,
     EnvDeleteArgs, EnvvarDeleteArgs, EnvvarListArgs, EnvvarSetArgs, PageArgs, ProjectArgs, ProjectCreateArgs,
@@ -69,6 +70,8 @@ Redis, MySQL and the like go into a project that exists: addons_add, with the sa
 find what they need in the variables that the add-on gives, also under the names that its code has for them, from \
 their next start on. \
 services_exec runs one command in a service's container: what runs belongs into `command`, a password into `env`. \
+sandbox_run runs code in a container of its own that is thrown away and knows nothing of the project: try something \
+there before you deploy it, and run code there that nobody has read yet. It never waits for approval. \
 When something does not work, or after a deployment, alerts_list with status \"firing\" says what the platform has noticed. \
 ledger_adjust repeated with the same arguments applies once; amounts are whole numbers of the smallest unit. \
 Payment credentials are write-only: pass them or set OXA_<PROVIDER>_<FIELD> in this server's environment.";
@@ -86,9 +89,18 @@ impl Server {
 
     /// Runs a blocking tool body off the async runtime and wraps its result.
     async fn call(&self, f: impl FnOnce(&Backend) -> Result<Value> + Send + 'static) -> CallToolResult {
+        self.show(move |b| Ok((f(b)?, Vec::new()))).await
+    }
+
+    /// [`Self::call`] for a result with pictures, which the agent sees as such.
+    async fn show(&self, f: impl FnOnce(&Backend) -> Result<(Value, Vec<Picture>)> + Send + 'static) -> CallToolResult {
         let backend = Arc::clone(&self.backend);
         match tokio::task::spawn_blocking(move || f(&backend)).await {
-            Ok(Ok(value)) => CallToolResult::structured(value),
+            Ok(Ok((value, pictures))) => {
+                let mut result = CallToolResult::structured(value);
+                result.content.extend(pictures.into_iter().map(|p| ContentBlock::image(p.base64, p.mime)));
+                result
+            }
             Ok(Err(err)) => CallToolResult::structured_error(error_value(&err)),
             Err(_) => {
                 CallToolResult::structured_error(json!({ "error": { "code": "internal", "title": "Tool failed" } }))
@@ -505,6 +517,33 @@ impl Server {
     }
 
     #[tool(
+        name = "sandbox_run",
+        description = "Runs code in a machine of its own that is thrown away. Use it to try something before you deploy it.",
+        annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = false, open_world_hint = true)
+    )]
+    async fn sandbox_run(&self, Parameters(args): Parameters<SandboxRunArgs>) -> CallToolResult {
+        self.show(move |b| b.sandbox_run(args)).await
+    }
+
+    #[tool(
+        name = "sandbox_file",
+        description = "Read or write a file in a sandbox that sandbox_run has kept, or list a folder.",
+        annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
+    )]
+    async fn sandbox_file(&self, Parameters(args): Parameters<SandboxFileArgs>) -> CallToolResult {
+        self.show(move |b| b.sandbox_file(&args)).await
+    }
+
+    #[tool(
+        name = "sandbox_end",
+        description = "End a sandbox now, with everything in it.",
+        annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = true, open_world_hint = false)
+    )]
+    async fn sandbox_end(&self, Parameters(args): Parameters<SandboxEndArgs>) -> CallToolResult {
+        self.call(move |b| b.sandbox_end(&args)).await
+    }
+
+    #[tool(
         name = "logs_query",
         description = "Read recent runtime log lines of an environment, filtered by service, deployment, time or text.",
         annotations(read_only_hint = true, open_world_hint = false)
@@ -832,6 +871,9 @@ mod tests {
                 "project_create",
                 "project_list",
                 "repository_get",
+                "sandbox_end",
+                "sandbox_file",
+                "sandbox_run",
                 "services_exec",
                 "services_list",
                 "services_update",
@@ -905,6 +947,7 @@ mod tests {
                 "envvar_set",
                 "ledger_adjust",
                 "migration_cutover",
+                "sandbox_end",
                 "services_exec",
                 "services_update"
             ]

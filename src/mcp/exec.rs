@@ -129,7 +129,7 @@ fn command_value(command: &ServiceCommand) -> Value {
 }
 
 /// The end of `text`, and whether there is more in front of it.
-fn tail(text: &str) -> (&str, bool) {
+pub(super) fn tail(text: &str) -> (&str, bool) {
     let start = text.ceil_char_boundary(text.len().saturating_sub(OUTPUT_MAX));
     (&text[start..], start > 0)
 }
