@@ -16,6 +16,7 @@ pub enum Builder {
     Go,
     Rust,
     Python,
+    Ruby,
     Static,
 }
 
@@ -31,6 +32,7 @@ impl Builder {
             Self::Go => "go",
             Self::Rust => "rust",
             Self::Python => "python",
+            Self::Ruby => "ruby",
             Self::Static => "static",
         }
     }
@@ -47,6 +49,7 @@ impl Builder {
             Self::Go,
             Self::Rust,
             Self::Python,
+            Self::Ruby,
             Self::Static,
         ]
         .into_iter()
@@ -94,12 +97,16 @@ pub fn detect(dir: &Path) -> Option<Builder> {
     if has("Dockerfile") {
         return Some(Builder::Dockerfile);
     }
-    // These two before package.json: such projects build their styles with it.
+    // These three before package.json: such projects build their styles with it.
     if SERVED.iter().any(|name| has(name)) {
         return Some(Builder::Php);
     }
     if has("manage.py") {
         return Some(Builder::Python);
+    }
+    let gems = has("Gemfile") || has("gems.rb");
+    if gems && (has("config.ru") || has("config/application.rb")) {
+        return Some(Builder::Ruby);
     }
     if let Some(package) = package(dir) {
         if package.depends_on_next {
@@ -124,6 +131,10 @@ pub fn detect(dir: &Path) -> Option<Builder> {
     }
     if has("composer.json") || has_php(dir) {
         return Some(Builder::Php);
+    }
+    // A site that Jekyll makes has a list of gems too, and nothing that answers.
+    if gems && !has("_config.yml") && !has("index.html") {
+        return Some(Builder::Ruby);
     }
     if has("index.html") {
         return Some(Builder::Static);
@@ -177,6 +188,11 @@ mod tests {
             (vec![("manage.py", ""), ("package.json", vite)], Some(Builder::Python)),
             (vec![("composer.json", "{}")], Some(Builder::Php)),
             (vec![("send.php", ""), ("index.html", "")], Some(Builder::Php)),
+            (vec![("Gemfile", ""), ("config.ru", ""), ("package.json", node)], Some(Builder::Ruby)),
+            (vec![("Gemfile", ""), ("config/application.rb", ""), ("package.json", vite)], Some(Builder::Ruby)),
+            (vec![("Gemfile", ""), ("package.json", vite)], Some(Builder::Vite)),
+            (vec![("Gemfile", ""), ("app.rb", "")], Some(Builder::Ruby)),
+            (vec![("Gemfile", ""), ("index.html", "")], Some(Builder::Static)),
             (vec![("index.html", "<html>")], Some(Builder::Static)),
             (vec![("README.md", "")], None),
             (vec![("package.json", "not json"), ("index.html", "")], Some(Builder::Static)),
@@ -197,7 +213,7 @@ mod tests {
 
     #[test]
     fn builder_names_round_trip() {
-        for name in ["dockerfile", "php", "nextjs", "vite", "static", "node", "bun", "go", "rust", "python"] {
+        for name in ["dockerfile", "php", "nextjs", "vite", "static", "node", "bun", "go", "rust", "python", "ruby"] {
             assert_eq!(Builder::parse(name).map(Builder::as_str), Some(name));
         }
         assert_eq!(Builder::parse("auto"), None);

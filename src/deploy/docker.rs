@@ -67,7 +67,7 @@ pub fn plan(project_dir: &Path, services: &[Service]) -> Result<Vec<Build>> {
             (None, None) => detect::detect(&context).ok_or_else(|| {
                 fail(format!(
                     "nothing to build was detected in {} (no Dockerfile, package.json, go.mod, Cargo.toml, \
-                     pyproject.toml, requirements.txt, PHP or index.html)",
+                     pyproject.toml, requirements.txt, Gemfile, PHP or index.html)",
                     context.display()
                 ))
             })?,

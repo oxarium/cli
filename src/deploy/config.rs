@@ -48,8 +48,8 @@ const SERVICE_KEYS: [&str; 19] = [
 const HEALTH_KEYS: [&str; 4] = ["path", "interval_s", "timeout_s", "start_timeout_s"];
 const DATABASE_KEYS: [&str; 2] = ["migrations", "seed"];
 const RELEASE_KEYS: [&str; 2] = ["command", "service"];
-const BUILDERS: [&str; 11] =
-    ["auto", "dockerfile", "php", "nextjs", "vite", "static", "node", "bun", "go", "rust", "python"];
+const BUILDERS: [&str; 12] =
+    ["auto", "dockerfile", "php", "nextjs", "vite", "static", "node", "bun", "go", "rust", "python", "ruby"];
 const KINDS: [&str; 4] = ["web", "api", "worker", "cron"];
 
 #[derive(Clone, Debug, Default, Deserialize)]
